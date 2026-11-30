@@ -1,0 +1,143 @@
+{
+  "built_at_utc": "2026-11-30T15:40:34+00:00",
+  "ecos_key": "sample(공개 시험키)",
+  "KR": {
+    "kospi_per": {
+      "source": "ECOS 901Y014 1110000",
+      "unit": "배 ",
+      "first": "2004-01",
+      "last": "2026-10",
+      "note": "KRX 후행 PER(ECOS 재배포). 이익 기준기간 교체 시 단절 가능"
+    },
+    "erp_pct": {
+      "source": "ECOS 901Y014 PER + 721Y001 국고3년",
+      "unit": "%p",
+      "first": "2004-01",
+      "last": "2026-10",
+      "note": "후행 E/P − 국고채 3년(선행 컨센서스 미보유로 후행 사용)"
+    },
+    "aa_spread_bp": {
+      "source": "ECOS 721Y001 7020000−5020000",
+      "unit": "bp",
+      "first": "2000-01",
+      "last": "2026-10",
+      "note": ""
+    },
+    "credit_growth_yoy_pct": {
+      "source": "ECOS 104Y016 BDCA1 전년동월비",
+      "unit": "%",
+      "first": "2001-01",
+      "last": "2026-09",
+      "note": "예금은행 총대출금(말잔) 증가율 — 민간신용 전체가 아님"
+    },
+    "margin_debt_mcap_pct": {
+      "source": "ECOS 901Y056 S23E ÷ (901Y014 1040000+2040000)",
+      "unit": "%",
+      "first": "2005-01",
+      "last": "2026-10",
+      "note": ""
+    },
+    "turnover_vs_12m_pct": {
+      "source": "ECOS 901Y014 1060200",
+      "unit": "%",
+      "first": "2006-01",
+      "last": "2026-10",
+      "note": "당월 일평균 거래대금 ÷ 직전 12개월 평균"
+    },
+    "kospi_vs_200dma_pct": {
+      "source": "ECOS 901Y014 1070000",
+      "unit": "%",
+      "first": "2000-11",
+      "last": "2026-10",
+      "note": "월말 종가 ÷ 10개월 이동평균 − 1 (200거래일선 근사)"
+    },
+    "realestate_price_yoy_pct": {
+      "source": "ECOS 901Y062 P63A(KB 총지수) 전년동월비",
+      "unit": "%",
+      "first": "2001-01",
+      "last": "2026-10",
+      "note": ""
+    },
+    "corp_loan_delinq_pct": {
+      "source": "ECOS 901Y054 MO3AA",
+      "unit": "%",
+      "first": "2005-05",
+      "last": "2026-08",
+      "note": ""
+    },
+    "bill_default_rate_pct": {
+      "source": "ECOS 801Y002 1090000",
+      "unit": "%",
+      "first": "2000-01",
+      "last": "2026-10",
+      "note": "어음부도율(금액, 전자결제분 제외). 2022년 이후 어음 사용 감소로 정보력 약화"
+    },
+    "export_growth_yoy_pct": {
+      "source": "ECOS 901Y118 T002 전년동월비",
+      "unit": "%",
+      "first": "2001-01",
+      "last": "2026-09",
+      "note": ""
+    },
+    "cli_cycle_idx": {
+      "source": "ECOS 901Y067 I16E",
+      "unit": "2020=100",
+      "first": "2000-01",
+      "last": "2026-09",
+      "note": "통계청 선행지수 순환변동치(현재 빈티지 — 과거 값이 개정됨)"
+    },
+    "policy_rate_pct": {
+      "source": "ECOS 722Y001 0101000",
+      "unit": "연%",
+      "first": "2000-01",
+      "last": "2026-10",
+      "note": ""
+    }
+  },
+  "US": {
+    "baa_spread_bp": {
+      "source": "FRED BAA10Y",
+      "note": "FRED 현재 빈티지"
+    },
+    "nfci": {
+      "source": "FRED NFCI",
+      "note": "FRED 현재 빈티지"
+    },
+    "bus_loan_delinq_pct": {
+      "source": "FRED DRBLACBS",
+      "note": "FRED 현재 빈티지"
+    },
+    "sloos_net_tightening_pct": {
+      "source": "FRED DRTSCILM",
+      "note": "FRED 현재 빈티지"
+    },
+    "indpro_yoy_pct": {
+      "source": "FRED INDPRO",
+      "note": "FRED 현재 빈티지"
+    },
+    "unrate_pct": {
+      "source": "FRED UNRATE",
+      "note": "FRED 현재 빈티지"
+    },
+    "policy_rate_pct": {
+      "source": "FRED FEDFUNDS",
+      "note": "FRED 현재 빈티지"
+    },
+    "home_price_yoy_pct": {
+      "source": "FRED CSUSHPINSA",
+      "note": "FRED 현재 빈티지"
+    },
+    "cape": {
+      "source": "Shiller ie_data.xls CAPE",
+      "note": "최근 월은 Shiller 추정 이익 포함 가능"
+    },
+    "yield_gap_pct": {
+      "source": "Shiller E(t−3)/P(t) − GS10(t)",
+      "note": "후행 이익(3개월 공개 지연 반영), 선행 아님"
+    },
+    "spx_vs_200dma_pct": {
+      "source": "Shiller P",
+      "note": "월평균 가격 ÷ 10개월 평균 − 1 (200일선 근사)"
+    }
+  }
+}

@@ -1,0 +1,147 @@
+"""실데이터 월별 데이터셋 구축(KR: ECOS, US: FRED + Shiller).
+
+산출물(data/real/)
+- kr_monthly.csv / us_monthly.csv : registry 스키마(관측월 기준 원천값). 발표 시차는 엔진이 적용.
+- kr_price.csv / us_price.csv     : 백테스트용 지수(가격지수)와 현금수익률(연%)
+- provenance.json                 : 열별 출처·단위·기간·수집 시각
+주의: ECOS·FRED·Shiller 모두 '현재 빈티지'(수정 반영본)이다. 시차는 반영하지만 수정 이력(빈티지)은 재현하지 못한다.
+실행: python -m cycleos.sources.build
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, Tuple
+
+import numpy as np
+import pandas as pd
+
+from . import ecos, shiller
+from .. import fred
+
+OUT = Path(__file__).resolve().parents[2] / "data" / "real"
+START, END = "200001", "202612"
+
+
+def yoy(s: pd.Series) -> pd.Series:
+    full = s.reindex(pd.period_range(s.index.min(), s.index.max(), freq="M"))
+    return (full / full.shift(12) - 1) * 100
+
+
+def _meta(s: pd.Series, note: str = "") -> Dict[str, str]:
+    s2 = s.dropna()
+    return {"source": s.attrs.get("source", ""), "unit": s.attrs.get("unit", ""),
+            "first": str(s2.index.min()) if len(s2) else None, "last": str(s2.index.max()) if len(s2) else None,
+            "note": note}
+
+
+def build_kr() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
+    E = lambda code, item: ecos.series(code, "M", START, END, item)
+    per = E("901Y014", "1110000")
+    close = E("901Y014", "1070000")
+    divy = E("901Y014", "1100000")
+    mcap_kospi = E("901Y014", "1040000")
+    mcap_kosdaq = E("901Y014", "2040000")
+    turnover = E("901Y014", "1060200")
+    margin = E("901Y056", "S23E")
+    aa = E("721Y001", "7020000")
+    ktb3 = E("721Y001", "5020000")
+    loans = E("104Y016", "BDCA1")
+    house = E("901Y062", "P63A")
+    exports = E("901Y118", "T002")
+    cli = E("901Y067", "I16E")
+    delinq = E("901Y054", "MO3AA")
+    bill = E("801Y002", "1090000")
+    base = E("722Y001", "0101000")
+
+    cols, prov = {}, {}
+    def put(name, s, note=""):
+        cols[name] = s
+        prov[name] = _meta(s, note)
+        return s
+
+    put("kospi_per", per, "KRX 후행 PER(ECOS 재배포). 이익 기준기간 교체 시 단절 가능")
+    ey = 100.0 / per.where(per > 0)
+    gap = (ey - ktb3).dropna(); gap.attrs.update(source="ECOS 901Y014 PER + 721Y001 국고3년", unit="%p")
+    put("erp_pct", gap, "후행 E/P − 국고채 3년(선행 컨센서스 미보유로 후행 사용)")
+    sp = ((aa - ktb3) * 100).dropna(); sp.attrs.update(source="ECOS 721Y001 7020000−5020000", unit="bp")
+    put("aa_spread_bp", sp)
+    cg = yoy(loans).dropna(); cg.attrs.update(source="ECOS 104Y016 BDCA1 전년동월비", unit="%")
+    put("credit_growth_yoy_pct", cg, "예금은행 총대출금(말잔) 증가율 — 민간신용 전체가 아님")
+    mc = (mcap_kospi.add(mcap_kosdaq, fill_value=np.nan) * 1000)  # 천원 → 원
+    mm = (margin / mc * 100).dropna(); mm.attrs.update(source="ECOS 901Y056 S23E ÷ (901Y014 1040000+2040000)", unit="%")
+    put("margin_debt_mcap_pct", mm)
+    tv = (turnover / turnover.shift(1).rolling(12, min_periods=12).mean() * 100).dropna()
+    tv.attrs.update(source="ECOS 901Y014 1060200", unit="%")
+    put("turnover_vs_12m_pct", tv, "당월 일평균 거래대금 ÷ 직전 12개월 평균")
+    ma = (close / close.rolling(10, min_periods=10).mean() - 1) * 100
+    ma = ma.dropna(); ma.attrs.update(source="ECOS 901Y014 1070000", unit="%")
+    put("kospi_vs_200dma_pct", ma, "월말 종가 ÷ 10개월 이동평균 − 1 (200거래일선 근사)")
+    hp = yoy(house).dropna(); hp.attrs.update(source="ECOS 901Y062 P63A(KB 총지수) 전년동월비", unit="%")
+    put("realestate_price_yoy_pct", hp)
+    put("corp_loan_delinq_pct", delinq)
+    put("bill_default_rate_pct", bill, "어음부도율(금액, 전자결제분 제외). 2022년 이후 어음 사용 감소로 정보력 약화")
+    ex = yoy(exports).dropna(); ex.attrs.update(source="ECOS 901Y118 T002 전년동월비", unit="%")
+    put("export_growth_yoy_pct", ex)
+    put("cli_cycle_idx", cli, "통계청 선행지수 순환변동치(현재 빈티지 — 과거 값이 개정됨)")
+    put("policy_rate_pct", base)
+
+    df = pd.DataFrame(cols).sort_index()
+    df = df[df.index >= pd.Period("2000-01", "M")]
+    df.insert(0, "date", df.index.astype(str))
+    price = pd.DataFrame({"date": close.index.astype(str), "index_level": close.values})
+    price["dividend_yield_pct"] = divy.reindex(close.index).values
+    price["cash_rate_pct"] = base.reindex(close.index).ffill().values
+    return df.reset_index(drop=True), price, prov
+
+
+def build_us() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
+    sh = shiller.parse(shiller.download())
+    fr, fprov = fred.build_us_frame(columns=["baa_spread_bp", "nfci", "bus_loan_delinq_pct", "sloos_net_tightening_pct",
+                                             "indpro_yoy_pct", "unrate_pct", "policy_rate_pct", "home_price_yoy_pct"])
+    fr.index = pd.PeriodIndex(fr["date"], freq="M")
+    fr = fr.drop(columns="date")
+    sh = sh[sh.index >= pd.Period("1990-01", "M")]
+    prov = {k: {"source": v, "note": "FRED 현재 빈티지"} for k, v in fprov.items()}
+    cols = {}
+    cols["cape"] = sh["cape"]
+    prov["cape"] = {"source": "Shiller ie_data.xls CAPE", "note": "최근 월은 Shiller 추정 이익 포함 가능"}
+    e_avail = sh["earnings"].shift(3)   # 이익은 약 3개월 뒤 공개 → 3개월 전 이익만 사용
+    cols["yield_gap_pct"] = (e_avail / sh["price"] * 100 - sh["gs10"])
+    prov["yield_gap_pct"] = {"source": "Shiller E(t−3)/P(t) − GS10(t)", "note": "후행 이익(3개월 공개 지연 반영), 선행 아님"}
+    cols["spx_vs_200dma_pct"] = (sh["price"] / sh["price"].rolling(10, min_periods=10).mean() - 1) * 100
+    prov["spx_vs_200dma_pct"] = {"source": "Shiller P", "note": "월평균 가격 ÷ 10개월 평균 − 1 (200일선 근사)"}
+    df = pd.concat([pd.DataFrame(cols), fr], axis=1).sort_index()
+    df = df[df.index >= pd.Period("1990-01", "M")]
+    # 미공개 미래 월 제거: Shiller 최신 월은 월중 값(예: 11월 12일 종가)이므로 진행 중인 달은 제외
+    today = pd.Timestamp.now(tz="UTC").tz_localize(None).to_period("M")
+    df = df[df.index < today]
+    df.insert(0, "date", df.index.astype(str))
+    price = pd.DataFrame({"date": sh.index.astype(str), "index_level": sh["price"].values,
+                          "dividend_yield_pct": (sh["dividend"] / sh["price"] * 100).values})
+    price = price[pd.PeriodIndex(price["date"], freq="M") < today]
+    ff = fr["policy_rate_pct"]
+    price["cash_rate_pct"] = ff.reindex(pd.PeriodIndex(price["date"], freq="M")).ffill().values
+    return df.reset_index(drop=True), price.reset_index(drop=True), prov
+
+
+def main() -> None:
+    OUT.mkdir(parents=True, exist_ok=True)
+    allprov = {"built_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+               "ecos_key": "sample(공개 시험키)" if ecos._key() == "sample" else "user key"}
+    kr, krp, kprov = build_kr()
+    kr.to_csv(OUT / "kr_monthly.csv", index=False)
+    krp.to_csv(OUT / "kr_price.csv", index=False)
+    allprov["KR"] = kprov
+    print("KR", kr.shape, kr["date"].iloc[0], kr["date"].iloc[-1])
+    us, usp, uprov = build_us()
+    us.to_csv(OUT / "us_monthly.csv", index=False)
+    usp.to_csv(OUT / "us_price.csv", index=False)
+    allprov["US"] = uprov
+    print("US", us.shape, us["date"].iloc[0], us["date"].iloc[-1])
+    (OUT / "provenance.json").write_text(json.dumps(allprov, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
