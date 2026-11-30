@@ -1,0 +1,332 @@
+from __future__ import annotations
+import io
+import pandas as pd
+import streamlit as st
+
+import backtest as bt
+
+from risk_engine import (
+    RiskSettings, analyse_bars, choose_stop, calculate_position_size,
+    calculate_holding_risk, trailing_stop, simulate_gap_down_loss,
+)
+from repository import (
+    init_db, upsert_holding, list_holdings, upsert_bars, get_bars,
+    list_symbols_with_bars,
+)
+
+st.set_page_config(page_title="손절·익절 위험관리", page_icon="📈", layout="wide")
+init_db()
+
+st.title("손절·익절 위험관리")
+st.caption("개인 투자 의사결정 보조 도구 · 주문 실행 기능 없음 · 가격·일봉 데이터는 사용자가 검증해야 합니다")
+
+with st.sidebar:
+    st.header("위험관리 설정")
+    account_equity = st.number_input("계좌 총자산 (원)", min_value=1, value=100_000_000, step=1_000_000)
+    risk_pct = st.slider("종목별 위험예산 (% of account)", 0.1, 3.0, 1.0, 0.1) / 100
+    st.divider()
+    low_max = st.number_input("저변동 상한", min_value=0.01, max_value=1.0, value=0.30, step=0.01, format="%.2f")
+    mid_max = st.number_input("중변동 상한", min_value=0.02, max_value=2.0, value=0.50, step=0.01, format="%.2f")
+    min_returns = st.number_input("최소 일간 수익률 관측 수", min_value=20, max_value=250, value=60, step=5)
+    atr_period = st.number_input("ATR 기간", min_value=5, max_value=60, value=22, step=1)
+    atr_low = st.number_input("저변동 ATR 배수", min_value=0.5, max_value=10.0, value=2.5, step=0.1)
+    atr_mid = st.number_input("중변동 ATR 배수", min_value=0.5, max_value=10.0, value=3.0, step=0.1)
+    atr_high = st.number_input("고변동 ATR 배수", min_value=0.5, max_value=10.0, value=3.5, step=0.1)
+    buy_fee = st.number_input("매수 수수료율 (%)", min_value=0.0, max_value=5.0, value=0.015, step=0.005, format="%.3f") / 100
+    sell_fee = st.number_input("매도 수수료율 (%)", min_value=0.0, max_value=5.0, value=0.015, step=0.005, format="%.3f") / 100
+    slippage = st.number_input("편도 슬리피지 가정 (%)", min_value=0.0, max_value=5.0, value=0.10, step=0.05, format="%.2f") / 100
+    tp_r = st.number_input("부분익절 목표 (R)", min_value=0.5, max_value=10.0, value=2.0, step=0.5)
+    partial = st.number_input("부분익절 비율 (%)", min_value=1, max_value=100, value=33, step=1) / 100
+
+settings = RiskSettings(
+    low_vol_max=low_max, mid_vol_max=mid_max, min_returns=int(min_returns), atr_period=int(atr_period),
+    atr_multiple_low=atr_low, atr_multiple_mid=atr_mid, atr_multiple_high=atr_high,
+    account_risk_pct=risk_pct, buy_fee_rate=buy_fee, sell_fee_rate=sell_fee,
+    slippage_rate=slippage, take_profit_r=tp_r, partial_sell_fraction=partial,
+)
+try:
+    settings.validate()
+except ValueError as exc:
+    st.error(str(exc))
+    st.stop()
+
+tabs = st.tabs(["요약·보유종목", "일봉 데이터", "신규 매수 계산", "시뮬레이션·주의사항", "규칙 검증(백테스트)"])
+
+with tabs[0]:
+    st.subheader("보유종목 입력·관리")
+    with st.expander("보유종목 추가 또는 수정", expanded=True):
+        with st.form("holding_form"):
+            c1, c2, c3 = st.columns(3)
+            account = c1.text_input("계좌", "기본계좌")
+            symbol = c1.text_input("종목코드 / 티커", placeholder="005930")
+            name = c2.text_input("종목명", placeholder="삼성전자")
+            quantity = c2.number_input("보유수량 (주)", min_value=0, value=0, step=1)
+            average_cost = c3.number_input("평균매입가 (원)", min_value=0.0, value=0.0, step=100.0)
+            current_price = c3.number_input("현재가 (원)", min_value=0.0, value=0.0, step=100.0)
+            logical_stop = st.number_input("논리적 무효화 가격 (없으면 0)", min_value=0.0, value=0.0, step=100.0)
+            stop_mode = st.selectbox("손절 모드", ["ATR", "LOGICAL", "CONSERVATIVE", "NO_PRICE_STOP"], format_func=lambda x: {
+                "ATR":"ATR 기준", "LOGICAL":"논리적 무효화 가격", "CONSERVATIVE":"둘 중 높은 가격(더 이른 손절)", "NO_PRICE_STOP":"가격손절 미사용(가치보유)"}[x])
+            fair_value = st.number_input("펀더멘털 적정가치 (별도 기록, 없으면 0)", min_value=0.0, value=0.0, step=100.0)
+            note = st.text_input("메모")
+            submitted = st.form_submit_button("저장")
+            if submitted:
+                if not symbol.strip() or not name.strip() or average_cost <= 0 or current_price <= 0:
+                    st.error("종목코드·종목명·평균매입가·현재가를 확인하세요.")
+                else:
+                    upsert_holding({
+                        "account": account.strip() or "기본계좌", "symbol": symbol.strip().upper(), "name": name.strip(),
+                        "quantity": int(quantity), "average_cost": average_cost, "current_price": current_price,
+                        "logical_stop": logical_stop if logical_stop > 0 else None, "stop_mode": stop_mode,
+                        "fair_value": fair_value if fair_value > 0 else None, "note": note,
+                    })
+                    st.success("저장했습니다.")
+
+    st.markdown("**기존 엑셀 포트폴리오 가져오기**")
+    excel_file = st.file_uploader("수정된 손절·익절 엑셀 업로드 (.xlsx)", type=["xlsx"], key="portfolio_xlsx")
+    if excel_file is not None and st.button("엑셀의 포트폴리오 시트 가져오기"):
+        try:
+            df = pd.read_excel(excel_file, sheet_name="포트폴리오", header=4)
+            imported = 0
+            for _, row in df.iterrows():
+                if pd.isna(row.get("종목명")) or pd.isna(row.get("보유수량")):
+                    continue
+                symbol_value = str(row.get("종목코드", row.get("종목명"))).strip()
+                upsert_holding({
+                    "account": str(row.get("계좌", "기본계좌")), "symbol": symbol_value,
+                    "name": str(row.get("종목명")), "quantity": int(row.get("보유수량", 0)),
+                    "average_cost": float(row.get("평균매입가", 0)), "current_price": float(row.get("현재가", 0)),
+                    "logical_stop": None, "stop_mode": "ATR", "fair_value": None, "note": "엑셀 가져오기",
+                })
+                imported += 1
+            st.success(f"{imported}개 종목을 가져왔습니다. 티커/종목코드는 별도로 확인하세요.")
+        except Exception as exc:
+            st.error(f"가져오기 실패: {exc}")
+
+    holdings = list_holdings()
+    if not holdings:
+        st.info("아직 보유종목이 없습니다. 위 입력란에서 종목을 추가하거나 엑셀을 가져오세요.")
+    else:
+        results = []
+        for h in holdings:
+            bars = get_bars(h["symbol"])
+            try:
+                ind = analyse_bars(h["symbol"], bars, settings) if len(bars) else None
+                bucket = ind.volatility_bucket if ind else "데이터 부족/확인 필요"
+                atr_stop = ind.atr_stop if ind else None
+                mult = ind.atr_multiple if ind else None
+                vol = ind.volatility_annual if ind else None
+                selected_stop = choose_stop(h["stop_mode"], h["average_cost"], atr_stop, h["logical_stop"])
+                risk = calculate_holding_risk(
+                    quantity=h["quantity"], current_price=h["current_price"], average_cost=h["average_cost"],
+                    stop_price=selected_stop, account_equity=account_equity, risk_pct=risk_pct, settings=settings,
+                )
+                stop_text = selected_stop
+                status = risk["status"] if ind and ind.status == "정상" else (ind.status if ind else "일봉 데이터 없음")
+                if ind and ind.status != "정상":
+                    status = ind.status
+                results.append({
+                    "종목": h["name"], "티커": h["symbol"], "수량": h["quantity"],
+                    "현재가": h["current_price"], "연환산 변동성": vol, "구간": bucket,
+                    "ATR": ind.atr if ind else None, "ATR 손절가": atr_stop,
+                    "적용 손절가": stop_text, "잔여위험(원)": risk.get("remaining_risk_value"),
+                    "최대 허용수량": risk.get("max_quantity_at_current_risk"),
+                    "초과수량": risk.get("excess_quantity"), "상태": status,
+                    "적정가치(별도)": h["fair_value"],
+                })
+            except ValueError as exc:
+                results.append({"종목": h["name"], "티커": h["symbol"], "수량": h["quantity"], "구간":"확인 필요", "상태":str(exc)})
+        view = pd.DataFrame(results)
+        st.dataframe(view, use_container_width=True, hide_index=True)
+        csv = view.to_csv(index=False).encode("utf-8-sig")
+        st.download_button("위험관리 결과 CSV 다운로드", csv, "portfolio_risk_report.csv", "text/csv")
+        st.caption("위험예산은 종목별 기준입니다. 여러 종목의 합산 위험과 업종·시장 상관관계는 별도로 관리해야 합니다.")
+
+with tabs[1]:
+    st.subheader("일봉 데이터 입력")
+    st.write("CSV 또는 Excel을 올리세요. 최소 열: symbol, date, high, low, close. 종목명 대신 종목코드 사용을 권장합니다.")
+    st.code("symbol,date,high,low,close\n005930,2026-01-02,56000,55000,55500\n005930,2026-01-05,56500,55200,56300", language="csv")
+    price_file = st.file_uploader("일봉 파일 업로드", type=["csv", "xlsx"], key="bars_file")
+    if price_file is not None and st.button("일봉 데이터 저장"):
+        try:
+            if price_file.name.lower().endswith(".csv"):
+                raw = pd.read_csv(price_file)
+            else:
+                raw = pd.read_excel(price_file, sheet_name="일봉데이터")
+                raw = raw.rename(columns={
+                    "종목명(포트폴리오와 동일)":"symbol", "거래일":"date",
+                    "고가(원)":"high", "저가(원)":"low", "종가(원)":"close",
+                })
+            raw = raw.rename(columns={"티커":"symbol", "종목코드":"symbol", "날짜":"date", "고가":"high", "저가":"low", "종가":"close"})
+            count = upsert_bars(raw)
+            st.success(f"{count}개 일봉 행을 저장/갱신했습니다.")
+        except Exception as exc:
+            st.error(f"일봉 저장 실패: {exc}")
+
+    symbols = list_symbols_with_bars()
+    if symbols:
+        chosen = st.selectbox("분석할 종목", symbols)
+        try:
+            bars = get_bars(chosen)
+            ind = analyse_bars(chosen, bars, settings)
+            a, b, c, d = st.columns(4)
+            a.metric("변동성 구간", ind.volatility_bucket)
+            b.metric("연환산 변동성", f"{ind.volatility_annual:.1%}" if ind.volatility_annual is not None else "부족")
+            c.metric("ATR", f"{ind.atr:,.0f}" if ind.atr is not None else "부족")
+            d.metric("ATR 손절가", f"{ind.atr_stop:,.0f}" if ind.atr_stop is not None else "계산 불가")
+            st.caption(f"상태: {ind.status} · 기준일: {ind.as_of or '-'} · 유효 수익률: {ind.valid_returns}개")
+            st.dataframe(bars.tail(15), use_container_width=True, hide_index=True)
+        except Exception as exc:
+            st.error(str(exc))
+    else:
+        st.info("아직 일봉 데이터가 없습니다.")
+    st.warning("가격 데이터는 배당·액면분할 등 기업행위를 반영한 일관된 OHLC를 사용해야 합니다. 조정종가만 사용하고 고가·저가가 비조정이면 ATR에 왜곡이 생길 수 있습니다.")
+
+with tabs[2]:
+    st.subheader("신규 매수 위험 계산")
+    symbols = list_symbols_with_bars()
+    default_symbol = symbols[0] if symbols else ""
+    with st.form("buy_calc"):
+        c1, c2, c3 = st.columns(3)
+        buy_symbol = c1.text_input("티커", default_symbol)
+        entry = c2.number_input("예정 진입가 (원)", min_value=0.0, value=0.0, step=100.0)
+        cash = c3.number_input("사용가능 현금 (원)", min_value=0.0, value=0.0, step=100_000.0)
+        logical = c1.number_input("논리적 무효화 가격 (없으면 0)", min_value=0.0, value=0.0, step=100.0)
+        mode = c2.selectbox("손절 모드", ["ATR", "LOGICAL", "CONSERVATIVE", "NO_PRICE_STOP"], format_func=lambda x: {
+            "ATR":"ATR 기준", "LOGICAL":"논리적 무효화 가격", "CONSERVATIVE":"둘 중 높은 가격", "NO_PRICE_STOP":"가격손절 미사용"}[x])
+        planned_qty = c3.number_input("검토 중인 예정 수량 (0=미입력)", min_value=0, value=0, step=1)
+        run_calc = st.form_submit_button("계산")
+    if run_calc:
+        try:
+            bars = get_bars(buy_symbol)
+            if mode == "NO_PRICE_STOP":
+                st.warning("가격손절 미사용 모드에서는 가격 기반 포지션 사이징을 제공하지 않습니다. 수량과 손실 한도를 별도로 결정해야 합니다.")
+            else:
+                ind = analyse_bars(buy_symbol, bars, settings)
+                if ind.status != "정상":
+                    raise ValueError(f"자동 지표 계산 불가: {ind.status}")
+                stop = choose_stop(mode, entry, ind.atr_stop, logical if logical > 0 else None)
+                result = calculate_position_size(
+                    entry_price=entry, stop_price=stop, account_equity=account_equity,
+                    risk_pct=risk_pct, available_cash=cash, settings=settings,
+                    planned_quantity=int(planned_qty) if planned_qty > 0 else None,
+                )
+                left, right = st.columns(2)
+                left.metric("적용 손절가", f"{stop:,.0f}원")
+                left.metric("주당 예상 위험(비용 포함)", f"{result['risk_per_share']:,.0f}원")
+                right.metric("최대 매수 수량", f"{result['max_quantity']:,}주")
+                right.metric("총 예상 투자금액", f"{result['investment_amount_including_buy_cost']:,.0f}원")
+                st.json(result)
+                if result.get("planned_quantity_exceeds_limit"):
+                    st.error("입력한 예정 수량이 위험예산 또는 현금 한도를 초과합니다.")
+        except Exception as exc:
+            st.error(str(exc))
+
+with tabs[3]:
+    st.subheader("추적 손절·갭하락 시뮬레이션")
+    c1, c2, c3 = st.columns(3)
+    high_water = c1.number_input("추적 고점 (원)", min_value=0.0, value=100_000.0, step=100.0)
+    atr_value = c2.number_input("ATR (원)", min_value=0.0, value=3_000.0, step=100.0)
+    multiplier = c3.number_input("ATR 배수", min_value=0.1, value=3.0, step=0.1)
+    previous = st.number_input("이전 추적손절선 (없으면 0)", min_value=0.0, value=0.0, step=100.0)
+    if st.button("추적손절선 계산"):
+        stop = trailing_stop(recent_high=high_water, atr=atr_value, multiple=multiplier,
+                             previous_trailing_stop=previous if previous > 0 else None)
+        st.success(f"새 추적 손절선: {stop:,.0f}원")
+        st.caption("롱 포지션 기준으로 추적손절선은 아래로 낮추지 않습니다. 실전 적용 전 종가 기준 등 실행 규칙을 정하세요.")
+
+    st.markdown("#### 갭하락 위험")
+    g1, g2, g3 = st.columns(3)
+    qty = g1.number_input("수량", min_value=1, value=100, step=1)
+    entry_gap = g2.number_input("매수가 (원)", min_value=1.0, value=100_000.0, step=100.0)
+    stop_gap = g3.number_input("계획 손절가 (원)", min_value=1.0, value=90_000.0, step=100.0)
+    gap_pct = st.slider("손절가보다 추가 하락한 갭 비율 (%)", 0.0, 30.0, 5.0, 0.5) / 100
+    if st.button("갭하락 손실 계산"):
+        try:
+            gap = simulate_gap_down_loss(quantity=int(qty), entry_price=entry_gap, stop_price=stop_gap,
+                                         gap_down_pct=gap_pct, settings=settings)
+            st.json(gap)
+        except Exception as exc:
+            st.error(str(exc))
+
+    st.divider()
+    st.markdown("#### 사용상 한계")
+    st.markdown("""
+    - 기본 버전은 **현금 롱 포지션**만 다룹니다. 공매도·레버리지·선물·옵션은 미지원입니다.
+    - 변동성 분류 임계값과 ATR 배수는 설정값이지 학술적으로 최적화된 상수가 아닙니다.
+    - 손절선은 체결 가격을 보장하지 않습니다. 갭·거래정지·하한가·유동성 부족으로 손실이 더 커질 수 있습니다.
+    - 가격손절 미사용은 손실이 없다는 뜻이 아닙니다. 기업가설·가치평가·비중 한도는 별도로 관리해야 합니다.
+    - 화면의 수치는 투자 판단 보조용입니다. 자동매매·매수/매도 권유가 아닙니다.
+    """)
+
+with tabs[4]:
+    st.subheader("손절·익절 규칙 검증: 내 종목에서도 통하는가?")
+    st.markdown("""
+    **무엇을 검증하나:** 문헌에서 가져온 6개 규칙군(사전 고정 27개 설정)을 매수 후 보유와 비교합니다.
+    1. **워크포워드:** 과거 3년 성과로만 설정을 고르고, 다음 1년에 적용한 *표본 외* 수익만 평가합니다.
+    2. **부트스트랩:** 같은 날짜 블록을 다시 뽑아 Δ샤프·Δ최대낙폭의 95% 신뢰구간을 냅니다.
+    3. **디플레이티드 샤프(DSR):** 27개를 시험해 가장 좋아 보이는 것을 고른 '운'을 할인합니다.
+    4. **동일비중 기준선:** 손절은 주식을 덜 들고 있어서 낙폭이 저절로 줄어듭니다. 그래서 낙폭은 *같은 평균비중으로 그냥 보유한 경우*와 비교합니다.
+    5. **귀무모형:** 일봉 순서를 섞어 추세를 없앤 가상 경로에서도 같은 개선이 나오면 실력이 아닙니다.
+
+    체결은 *신호 다음날 시가*(시가가 없으면 다음날 종가)로 가정해 갭하락 손실과 룩어헤드를 반영합니다.
+    """)
+    up = st.file_uploader("검증용 일봉 CSV (symbol,date,open,high,low,close · 수정주가 · 최소 5년, 10년 이상 권장)",
+                          type=["csv"], key="bt_csv")
+    data = {}
+    if up is not None:
+        try:
+            data = bt.load_multi_csv(up)
+        except Exception as exc:
+            st.error(f"CSV 읽기 실패: {exc}")
+    else:
+        db_syms = list_symbols_with_bars()
+        picks = st.multiselect("또는 저장된 일봉에서 선택 (시가 없음 → 다음날 종가 체결)", db_syms)
+        data = {s: get_bars(s) for s in picks}
+    c1, c2, c3, c4 = st.columns(4)
+    sell_tax = c1.number_input("매도세 (%)", 0.0, 1.0, bt.CostModel.sell_tax * 100, 0.01, format="%.2f") / 100
+    slip_bt = c2.number_input("편도 슬리피지 (%)", 0.0, 2.0, bt.CostModel.slippage * 100, 0.05, format="%.2f") / 100
+    cash_rate = c3.number_input("현금 연금리 (%)", 0.0, 10.0, bt.CostModel.cash_rate * 100, 0.25) / 100
+    train_y = c4.number_input("훈련 기간(년)", 2, 10, 3, 1)
+    quick = st.checkbox("빠른 실행(검정 반복 수 축소, 결과 정밀도 낮음)", value=True)
+    st.caption("매도세 기본값 0.20%는 2026년 코스피 기준 가정치입니다. 시장·시점별 세율을 확인하세요.")
+    if data and st.button("검증 실행", type="primary"):
+        cost = bt.CostModel(sell_tax=sell_tax, slippage=slip_bt, cash_rate=cash_rate)
+        reps, nulls = (300, 40) if quick else (1000, 200)
+        bar = st.progress(0.0)
+        all_tables = []
+        for sym, df in data.items():
+            st.markdown(f"#### {sym}")
+            try:
+                res = bt.verify_symbol(df, cost, train_years=int(train_y), boot_reps=reps, null_reps=nulls,
+                                       progress=lambda f, m: bar.progress(min(f, 1.0), text=f"{sym}: {m}"))
+            except ValueError as exc:
+                st.warning(f"건너뜀: {exc}")
+                continue
+            t = res["table"]
+            all_tables.append(t.assign(종목=sym))
+            st.caption(f"기간 {res['start_date']:%Y-%m-%d} ~ {res['end_date']:%Y-%m-%d} · 시험한 설정 {res['n_trials']}개")
+            st.dataframe(t.style.format({
+                "CAGR(전략)": "{:.1%}", "CAGR(B&H)": "{:.1%}", "MDD(전략)": "{:.1%}", "MDD(B&H)": "{:.1%}", "평균 주식비중": "{:.0%}", "MDD(동일비중 B&H)": "{:.1%}",
+                "Sharpe(전략)": "{:.2f}", "Sharpe(B&H)": "{:.2f}", "p(샤프 개선 아님)": "{:.3f}",
+                "p(낙폭 개선 아님, 동일비중 대비)": "{:.3f}", "DSR": "{:.2f}", "p(귀무모형)": "{:.2f}"}),
+                use_container_width=True, hide_index=True)
+            curves = {}
+            for name, d in res["details"].items():
+                curves[name] = (1 + pd.Series(d["wf"]["strat"])).cumprod().to_numpy()
+            first = next(iter(res["details"].values()))
+            curves["매수 후 보유"] = (1 + pd.Series(first["wf"]["base"])).cumprod().to_numpy()
+            st.line_chart(pd.DataFrame(curves))
+            with st.expander("워크포워드에서 해마다 고른 설정"):
+                for name, d in res["details"].items():
+                    st.write(name, pd.DataFrame(d["wf"]["picks"]))
+        if len(data) >= 2:
+            st.markdown("#### 여러 종목 종합 (결론의 1차 근거)")
+            st.dataframe(bt.verify_panel(data, cost, train_years=int(train_y)), use_container_width=True, hide_index=True)
+        if all_tables:
+            st.download_button("검증 결과 CSV", pd.concat(all_tables).to_csv(index=False).encode("utf-8-sig"),
+                               "stoploss_verification.csv", "text/csv")
+    st.info("""
+    **판정 읽는 법** · *수익·위험 개선 입증*: 4개 검정을 모두 통과(드뭅니다) · *보험 효과 입증*: 수익은 희생했을 수 있으나
+    최대낙폭과 꼬리손실이 유의하게 줄었습니다 · *효과 미입증*: 이 데이터로는 B&H와 구분되지 않습니다 · *유해*: 유의하게 나빠졌습니다.
+    한 종목 결과는 우연에 취약하므로 여러 종목 종합 결과와 본인 매매일지를 함께 보세요. 과거 검증이 미래 수익을 보장하지 않습니다.
+    """)
