@@ -137,16 +137,25 @@ def prepare_bars(bars: pd.DataFrame) -> pd.DataFrame:
     miss = [c for c in need if c not in cols]
     if miss:
         raise ValueError(f"필수 열 누락: {', '.join(miss)}")
-    use = need + [c for c in ("open", "mkt") if c in cols]
+    use = need + [c for c in ("open", "mkt", "volume") if c in cols]
     df = bars[[cols[c] for c in use]].copy()
     df.columns = use
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
     for c in use[1:]:
         df[c] = pd.to_numeric(df[c], errors="coerce")
     df = df.dropna().sort_values("date")
+    # 거래정지일: 시가·고가·저가가 0이고 종가만 있는 행 → 가격은 종가로 채우고 halted 표시(그날 체결 불가)
+    ohl = [c for c in ("open", "high", "low") if c in df]
+    halted = (df[ohl] <= 0).any(axis=1) & (df["close"] > 0)
+    if "volume" in df:
+        halted |= df["volume"] <= 0
+    for c_ in ohl:
+        df.loc[halted, c_] = df.loc[halted, "close"]
+    if halted.any():
+        df["halted"] = halted
     if df["date"].duplicated().any():
         raise ValueError("중복 거래일이 있습니다.")
-    px = df[[c for c in use[1:] if c != "mkt"]]
+    px = df[[c for c in use[1:] if c not in ("mkt", "volume")]]
     if (px <= 0).any().any() or (df["high"] < df["low"]).any():
         raise ValueError("가격이 0 이하이거나 고가<저가인 행이 있습니다.")
     if "open" in df:
@@ -197,6 +206,7 @@ def simulate(bars: pd.DataFrame, rule: Rule, cost: CostModel = CostModel(), star
     o = df["open"].to_numpy(float) if "open" in df else c   # 시가가 없으면 다음날 종가 체결
     hi_ = df["high"].to_numpy(float)
     lo_ = df["low"].to_numpy(float)
+    halt_ = df["halted"].to_numpy(bool) if "halted" in df else np.zeros(len(c), bool)
     T = len(c)
     start = rule.lookback if start is None else start
     if T - start < 30:
@@ -221,8 +231,8 @@ def simulate(bars: pd.DataFrame, rule: Rule, cost: CostModel = CostModel(), star
         # 1) 전일 종가 신호의 체결
         if pending is not None and t > start:
             side, q = pending
-            # 하한가 잠김(고가=저가, 전일 대비 -29% 이하): 매도 주문이 체결되지 않고 다음 날로 넘어간다
-            if side in ("SELL", "TARGET") and hi_[t] == lo_[t] and c[t] <= c[t - 1] * 0.71:
+            # 하한가 잠김(고가=저가, 전일 대비 -29% 이하) 또는 거래정지: 체결되지 않고 다음 날로 넘어간다
+            if halt_[t] or (side in ("SELL", "TARGET") and hi_[t] == lo_[t] and c[t] <= c[t - 1] * 0.71):
                 v = cash + shares * c[t]
                 rets[t] = v / v_prev - 1
                 v_prev = v

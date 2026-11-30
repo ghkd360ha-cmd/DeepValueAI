@@ -45,6 +45,10 @@ def init_db(db_path: Path | str = DB_PATH) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_daily_bars_symbol_date ON daily_bars(symbol, date);
         """)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(daily_bars)").fetchall()}
+        for col in ("open", "volume"):      # v0.4 이전 DB 자동 이전: 시가·거래량 열 추가(없으면 NULL)
+            if col not in cols:
+                con.execute(f"ALTER TABLE daily_bars ADD COLUMN {col} REAL")
 
 
 def upsert_holding(data: dict[str, Any], db_path: Path | str = DB_PATH) -> None:
@@ -71,6 +75,15 @@ def upsert_bars(bars: pd.DataFrame, db_path: Path | str = DB_PATH) -> int:
     if needed - set(bars.columns):
         raise ValueError(f"필수 열 누락: {', '.join(sorted(needed - set(bars.columns)))}")
     frame = bars.loc[:, ["symbol", "date", "high", "low", "close"]].copy()
+    frame["open"] = pd.to_numeric(bars["open"], errors="coerce") if "open" in bars else None
+    frame["volume"] = pd.to_numeric(bars["volume"], errors="coerce") if "volume" in bars else None
+    # 거래정지일(시가·고가·저가 0): 가격은 종가로 채우고 거래량 0으로 남겨 정지일임을 보존
+    stop_day = (frame[["high", "low"]] <= 0).any(axis=1) & (pd.to_numeric(frame["close"], errors="coerce") > 0)
+    for c in ("high", "low"):
+        frame.loc[stop_day, c] = frame.loc[stop_day, "close"]
+    if "open" in bars:
+        frame.loc[stop_day | (frame["open"] <= 0), "open"] = frame.loc[stop_day | (frame["open"] <= 0), "close"]
+        frame.loc[stop_day, "volume"] = 0
     frame["symbol"] = frame["symbol"].astype(str).str.strip().str.upper()
     frame["date"] = pd.to_datetime(frame["date"], errors="raise").dt.strftime("%Y-%m-%d")
     for c in ("high", "low", "close"):
@@ -82,8 +95,9 @@ def upsert_bars(bars: pd.DataFrame, db_path: Path | str = DB_PATH) -> int:
     rows = list(frame.itertuples(index=False, name=None))
     with connect(db_path) as con:
         con.executemany("""
-        INSERT INTO daily_bars(symbol,date,high,low,close) VALUES(?,?,?,?,?)
-        ON CONFLICT(symbol,date) DO UPDATE SET high=excluded.high,low=excluded.low,close=excluded.close
+        INSERT INTO daily_bars(symbol,date,high,low,close,open,volume) VALUES(?,?,?,?,?,?,?)
+        ON CONFLICT(symbol,date) DO UPDATE SET high=excluded.high,low=excluded.low,close=excluded.close,
+          open=excluded.open,volume=excluded.volume
         """, rows)
     return len(rows)
 
@@ -91,10 +105,15 @@ def upsert_bars(bars: pd.DataFrame, db_path: Path | str = DB_PATH) -> int:
 def get_bars(symbol: str, db_path: Path | str = DB_PATH) -> pd.DataFrame:
     with connect(db_path) as con:
         rows = con.execute(
-            "SELECT date,high,low,close FROM daily_bars WHERE symbol=? ORDER BY date",
+            "SELECT date,open,high,low,close,volume FROM daily_bars WHERE symbol=? ORDER BY date",
             (symbol.strip().upper(),),
         ).fetchall()
-    return pd.DataFrame([dict(r) for r in rows], columns=["date", "high", "low", "close"])
+    df = pd.DataFrame([dict(r) for r in rows], columns=["date", "open", "high", "low", "close", "volume"])
+    if df["open"].isna().any():          # 시가가 없는 행이 하나라도 있으면 시가 없이(다음날 종가 체결) 계산
+        df = df.drop(columns="open")
+    if df["volume"].isna().any():
+        df = df.drop(columns="volume")
+    return df
 
 
 def list_symbols_with_bars(db_path: Path | str = DB_PATH) -> list[str]:

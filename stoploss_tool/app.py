@@ -4,6 +4,8 @@ import pandas as pd
 import streamlit as st
 
 import backtest as bt
+import data_feed
+import portfolio_plan as pp
 
 from risk_engine import (
     RiskSettings, analyse_bars, choose_stop, calculate_position_size,
@@ -50,9 +52,74 @@ except ValueError as exc:
     st.error(str(exc))
     st.stop()
 
-tabs = st.tabs(["요약·보유종목", "일봉 데이터", "신규 매수 계산", "시뮬레이션·주의사항", "규칙 검증(백테스트)", "실전 신호"])
+tabs = st.tabs(["① 오늘의 점검", "요약·보유종목", "일봉 데이터", "신규 매수 계산", "시뮬레이션·주의사항", "규칙 검증(백테스트)", "실전 신호"])
 
 with tabs[0]:
+    st.subheader("오늘의 점검 — 매일 같은 순서로")
+    st.markdown("""
+    1. **시세 갱신** → 2. **위험 점검·비중 계획** → 3. (선택) '실전 신호' 탭에서 신호 기록 → 4. 실제 매매는 '매매일지'에 기록
+    보유종목은 '요약·보유종목' 탭에서 **6자리 종목코드**로 등록해야 자동 갱신됩니다.
+    """)
+    hold = list_holdings()
+    if not hold:
+        st.info("보유종목이 없습니다. '요약·보유종목' 탭에서 등록하거나 엑셀을 가져오세요.")
+    else:
+        codes = sorted({h["symbol"] for h in hold})
+        bad_codes = [c for c in codes if not (len(c) == 6 and c.isdigit())]
+        if bad_codes:
+            st.warning("종목코드가 아닌 식별자(자동 갱신 불가): " + ", ".join(bad_codes))
+        if st.button("1) 시세 갱신 (네이버 일봉, 약 12년)"):
+            bar = st.progress(0.0)
+            got, err = data_feed.fetch_many([c for c in codes if c not in bad_codes] + ["KOSPI"],
+                                            progress=lambda f, m: bar.progress(min(f, 1.0), text=m))
+            for c, df in got.items():
+                try:
+                    upsert_bars(df.assign(symbol=c))
+                except ValueError as exc:
+                    err[c] = str(exc)
+            st.success(f"{len(got)}개 갱신" + (f", 실패 {len(err)}개: {err}" if err else ""))
+
+        st.markdown("#### 2) 위험 점검·비중 계획")
+        c1, c2, c3, c4 = st.columns(4)
+        cash_now = c1.number_input("현금(원)", min_value=0.0, value=0.0, step=1_000_000.0)
+        pol = pp.PlanPolicy(
+            max_weight=c2.number_input("종목당 최대 비중(%)", 1.0, 100.0, 20.0, 1.0) / 100,
+            risk_per_stop=c3.number_input("손절 시 종목당 손실 한도(%)", 0.1, 10.0, 1.0, 0.1) / 100,
+            annual_loss_cap=c4.number_input("손절 없이 보유 시 1년 하위5% 손실 한도(%)", 0.5, 50.0, 3.0, 0.5) / 100,
+        )
+        hdf = pd.DataFrame([{"symbol": h["symbol"], "name": h["name"], "qty": h["quantity"],
+                             "price": h["current_price"], "stop": h["logical_stop"]} for h in hold])
+        hdf = hdf.groupby(["symbol", "name"], as_index=False).agg(qty=("qty", "sum"), price=("price", "last"), stop=("stop", "max"))
+        bars_map = {}
+        for sym in hdf["symbol"]:
+            b = get_bars(sym)
+            if len(b):
+                bars_map[sym] = b
+                hdf.loc[hdf["symbol"] == sym, "price"] = float(b["close"].iloc[-1])   # 최신 종가로 평가
+        try:
+            table, summ = pp.plan(hdf, bars_map, cash_now, pol)
+            k = st.columns(4)
+            k[0].metric("총자산", f"{summ['총자산']:,.0f}원")
+            k[1].metric("최대 비중", f"{summ['최대 비중']:.1%}")
+            k[2].metric("손절 시 합산 손실", f"{summ['손절 시 합산 손실']:.1%}")
+            k[3].metric("축소 필요 종목", f"{summ['축소 필요 종목 수']}개")
+            pct_cols = ["비중", "연변동성", "1년 하위5% 하락률", "손절까지 하락률", "손절 시 손실(총자산 대비)",
+                        "하위5% 시나리오 손실(총자산 대비)", "조정 후 비중"]
+            st.dataframe(table.sort_values("비중", ascending=False).style.format(
+                {**{c: "{:.1%}" for c in pct_cols}, "현재가": "{:,.0f}", "평가액": "{:,.0f}", "손절가": "{:,.0f}"},
+                na_rep="-"), use_container_width=True, hide_index=True)
+            cut = table[table["조정 수량"] < 0]
+            for _, r in cut.iterrows():
+                sched = pp.trim_schedule(int(r["보유수량"]), int(r["목표 수량"]), 3)
+                st.write(f"- **{r['종목']}**: {int(r['보유수량'])}주 → {int(r['목표 수량'])}주 "
+                         f"(구속 한도: {r['구속 한도']}, 조정 후 비중 {r['조정 후 비중']:.1%}), 3회 분할 매도 예: {sched}")
+            st.download_button("점검 결과 CSV", table.to_csv(index=False).encode("utf-8-sig"), "portfolio_check.csv", "text/csv")
+            st.caption("목표 수량 = 세 한도(손절 위험예산·변동성 위험예산·집중) 중 가장 작은 값. 이 도구는 매수를 권하지 않으며 "
+                       "축소만 표시합니다. 세금(대주주 양도세 등)과 투자 가설은 별도로 판단하세요. 수량·현재가가 추정치면 먼저 실제 값으로 고치세요.")
+        except ValueError as exc:
+            st.error(str(exc))
+
+with tabs[1]:
     st.subheader("보유종목 입력·관리")
     with st.expander("보유종목 추가 또는 수정", expanded=True):
         with st.form("holding_form"):
@@ -141,7 +208,7 @@ with tabs[0]:
         st.download_button("위험관리 결과 CSV 다운로드", csv, "portfolio_risk_report.csv", "text/csv")
         st.caption("위험예산은 종목별 기준입니다. 여러 종목의 합산 위험과 업종·시장 상관관계는 별도로 관리해야 합니다.")
 
-with tabs[1]:
+with tabs[2]:
     st.subheader("일봉 데이터 입력")
     st.write("CSV 또는 Excel을 올리세요. 최소 열: symbol, date, high, low, close. 종목명 대신 종목코드 사용을 권장합니다.")
     st.code("symbol,date,high,low,close\n005930,2026-01-02,56000,55000,55500\n005930,2026-01-05,56500,55200,56300", language="csv")
@@ -181,7 +248,7 @@ with tabs[1]:
         st.info("아직 일봉 데이터가 없습니다.")
     st.warning("가격 데이터는 배당·액면분할 등 기업행위를 반영한 일관된 OHLC를 사용해야 합니다. 조정종가만 사용하고 고가·저가가 비조정이면 ATR에 왜곡이 생길 수 있습니다.")
 
-with tabs[2]:
+with tabs[3]:
     st.subheader("신규 매수 위험 계산")
     symbols = list_symbols_with_bars()
     default_symbol = symbols[0] if symbols else ""
@@ -221,7 +288,7 @@ with tabs[2]:
         except Exception as exc:
             st.error(str(exc))
 
-with tabs[3]:
+with tabs[4]:
     st.subheader("추적 손절·갭하락 시뮬레이션")
     c1, c2, c3 = st.columns(3)
     high_water = c1.number_input("추적 고점 (원)", min_value=0.0, value=100_000.0, step=100.0)
@@ -258,7 +325,7 @@ with tabs[3]:
     - 화면의 수치는 투자 판단 보조용입니다. 자동매매·매수/매도 권유가 아닙니다.
     """)
 
-with tabs[4]:
+with tabs[5]:
     st.subheader("손절·익절 규칙 검증: 내 종목에서도 통하는가?")
     st.markdown("""
     **무엇을 검증하나:** 사전 등록한 10개 규칙군(41개 설정: 1차 6개군 27개 + 2차 4개군 14개)을 매수 후 보유와 비교합니다.
@@ -339,7 +406,7 @@ with tabs[4]:
     한 종목 결과는 우연에 취약하므로 여러 종목 종합 결과와 본인 매매일지를 함께 보세요. 과거 검증이 미래 수익을 보장하지 않습니다.
     """)
 
-with tabs[5]:
+with tabs[6]:
     st.subheader("실전 신호: 오늘 종가 기준, 다음 거래일에 할 일")
     st.markdown("""
     **먼저 읽으세요.** 여기서 고르는 규칙은 '규칙 검증' 탭의 **여러 종목 종합(패널)** 에서
