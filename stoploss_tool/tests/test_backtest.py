@@ -144,3 +144,63 @@ def test_exposure_matched_baseline():
     wf2 = bt.walk_forward(df, bt.RULE_GRID["추적 손절"], ZERO)
     assert 0 < wf2["exposure"] < 1
     assert abs(bt.metrics(wf2["matched"])["MDD"]) <= abs(bt.metrics(wf2["base"])["MDD"]) + 1e-12
+
+
+# ---- 2차 기능 ----
+def test_voltarget_scales_exposure_down_in_high_vol():
+    df = bt.prepare_bars(bars(n=600, sigma=0.04))            # 연 약 63%
+    s = bt.simulate(df, bt.Rule("VOLTARGET", tv=0.20, n=60), ZERO)
+    assert 0.2 < s.exposure[100:].mean() < 0.5
+    low = bt.prepare_bars(bars(n=600, sigma=0.005))           # 연 약 8%
+    assert bt.simulate(low, bt.Rule("VOLTARGET", tv=0.20, n=60), ZERO).exposure[100:].min() > 0.99
+
+
+def test_market_filter_needs_and_uses_market_column():
+    df = bt.prepare_bars(bars(n=600))
+    with pytest.raises(ValueError):
+        bt.simulate(df, bt.Rule("MKT", n=50), ZERO)
+    m = df.copy()
+    m["mkt"] = np.r_[np.full(300, 100.0), np.linspace(100, 50, 300)]   # 후반 지수 하락
+    m = bt.prepare_bars(m)
+    s = bt.simulate(m, bt.Rule("MKT", n=50), ZERO)
+    assert s.exposure[-100:].max() == 0                        # 지수가 이평 아래 → 현금
+
+
+def test_no_reentry_stays_out_and_sma_reentry_returns():
+    n = 500
+    c = np.r_[np.full(250, 100.0), np.full(20, 70.0), np.linspace(70, 200, 230)]
+    df = bt.prepare_bars(pd.DataFrame({"date": pd.bdate_range("2020-01-01", periods=n), "open": c,
+                                       "high": c * 1.001, "low": c * 0.999, "close": c}))
+    out = bt.simulate(df, bt.Rule("TRAIL", pct=0.2, reentry="none"), ZERO, start=210)
+    assert out.exposure[-1] == 0
+    back = bt.simulate(df, bt.Rule("TRAIL", pct=0.2, reentry="sma", re_n=200), ZERO, start=210)
+    assert back.exposure[-1] > 0.99
+
+
+def test_attach_market_and_current_plan():
+    df = bars(n=900)
+    idx = df[["date", "close"]].iloc[::2].assign(close=lambda x: x.close * 0 + 100)
+    m = bt.attach_market(df, idx)
+    assert m["mkt"].notna().all()
+    plan = bt.current_plan(df, bt.RULE_GRID["추적 손절"], bt.CostModel())
+    assert set(["규칙", "손절선", "내일 행동", "현재 비중"]) <= set(plan)
+
+
+def test_panel_date_block_runs_and_requires_min_symbols():
+    data = {f"S{i}": bars(n=252 * 5, seed=i) for i in range(3)}
+    out = bt.verify_panel(data, grid={"추적 손절": bt.RULE_GRID["추적 손절"][:2]}, boot_reps=30)
+    assert out["판정"].str.startswith("종목 수 부족").all()
+
+
+def test_limit_down_lock_delays_sell():
+    n = 60
+    c = np.full(n, 100.0)
+    c[40] = 95.0                       # 손절 신호
+    c[41] = 66.5                       # 다음날 하한가 잠김(시가=고가=저가=종가)
+    c[42:] = 60.0
+    o = c.copy(); o[42] = 62.0
+    h = np.maximum(o, c) + 0.5; lo = np.minimum(o, c) - 0.5
+    h[41] = lo[41] = o[41] = 66.5
+    df = bt.prepare_bars(pd.DataFrame({"date": pd.bdate_range("2020-01-01", periods=n), "open": o, "high": h, "low": lo, "close": c}))
+    s = bt.simulate(df, bt.Rule("FIXED", pct=0.04, reentry="none"), ZERO, start=5)
+    assert s.trades[0]["exit"] == pytest.approx(62.0)      # 41일이 아니라 42일 시가에 체결

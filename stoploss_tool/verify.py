@@ -43,19 +43,27 @@ def main() -> None:
     ap.add_argument("--sell-tax", type=float, default=bt.CostModel.sell_tax)
     ap.add_argument("--slippage", type=float, default=bt.CostModel.slippage)
     ap.add_argument("--cash-rate", type=float, default=bt.CostModel.cash_rate)
+    ap.add_argument("--market", help="시장지수 CSV(date,close) 또는 KS11/KQ11(--fetch와 함께) → 시장 추세 필터 규칙 활성화")
     ap.add_argument("--out", default="reports")
     a = ap.parse_args()
 
     data = fetch_fdr(a.fetch, a.start) if a.fetch else bt.load_multi_csv(a.csv) if a.csv else None
     if not data:
         ap.error("CSV 경로 또는 --fetch 종목코드를 지정하세요.")
+    if a.market:
+        if a.market.upper() in ("KS11", "KQ11"):
+            idx = fetch_fdr([a.market.upper()], a.start)[a.market.upper()]
+        else:
+            idx = pd.read_csv(a.market)
+            idx.columns = [c.lower() for c in idx.columns]
+        data = {k: bt.attach_market(v, idx) for k, v in data.items()}
     cost = bt.CostModel(sell_tax=a.sell_tax, slippage=a.slippage, cash_rate=a.cash_rate)
     out = Path(a.out)
     out.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M")
     lines = [f"# 손절·익절 규칙 검증 보고서 ({stamp})", "",
              f"- 비용 가정: 편도 수수료 {cost.commission:.3%}, 매도세 {cost.sell_tax:.2%}, 편도 슬리피지 {cost.slippage:.2%}, 현금 금리 {cost.cash_rate:.1%}",
-             f"- 사전 등록 규칙 수(다중검정 보정 대상): {bt.n_trials()}개, 훈련 {a.train_years}년 → 다음 1년 표본외 적용", ""]
+             f"- 사전 등록 규칙 수(다중검정 보정 대상): {bt.n_trials(bt.FULL_GRID)}개, 훈련 {a.train_years}년 → 다음 1년 표본외 적용", ""]
     tables = []
     for sym, df in data.items():
         print(f"[{sym}] 검증 중...", flush=True)

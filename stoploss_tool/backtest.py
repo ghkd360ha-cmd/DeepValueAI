@@ -86,8 +86,12 @@ class Rule:
     TRAIL       보유 중 최고 종가 대비 -pct 종가 이탈 시 청산
     CHANDELIER  최근 n일 최고가 − k×ATR(n) 종가 이탈 시 청산(손절선은 올리기만)
     SMA         종가가 n일 이동평균 아래면 청산, 위로 회복하면 재진입(Faber 2007 일봉판)
+    MKT         시장지수(bars의 mkt 열)가 n일 이동평균 아래면 청산, 위면 보유(시계열 추세 필터)
+    VOLTARGET   비중 = min(1, tv ÷ 최근 n일 실현변동성). 변동성이 커지면 덜 보유(Moreira-Muir 2017).
+                목표와 현재 비중 차이가 10%p를 넘을 때만 재조정
     tp_r/tp_frac  +tp_r R에서 보유분의 tp_frac 매도(1.0=전량 목표가 익절), 이후 손절선을 본전으로
-    reentry     청산 후 재진입: "breakout"=직전 re_n일 최고 종가 돌파, "none"=재진입 안 함
+    reentry     청산 후 재진입: "breakout"=직전 re_n일 최고 종가 돌파, "sma"=종가가 re_n일 이평 위,
+                "none"=재진입 안 함(가설 훼손 시 영구 매도의 근사)
     """
     kind: str = "BH"
     pct: float = 0.0
@@ -97,6 +101,7 @@ class Rule:
     tp_frac: float = 1 / 3
     reentry: str = "breakout"
     re_n: int = 20
+    tv: float = 0.0
 
     @property
     def label(self) -> str:
@@ -106,17 +111,23 @@ class Rule:
             "TRAIL": f"추적 손절 -{self.pct:.0%}",
             "CHANDELIER": f"샹들리에 {self.n}일 {self.k:g}ATR",
             "SMA": f"{self.n}일 이평선 이탈",
+            "MKT": f"시장지수 {self.n}일 이평 필터",
+            "VOLTARGET": f"변동성 목표 {self.tv:.0%}({self.n}일)",
         }[self.kind]
         if self.tp_r is not None:
             base += f" + {self.tp_r:g}R {'전량' if self.tp_frac >= 1 else f'{self.tp_frac:.0%}'} 익절"
-        if self.kind not in ("BH", "SMA") and self.reentry == "none":
-            base += " (재진입 없음)"
+        if self.kind in ("FIXED", "TRAIL", "CHANDELIER"):
+            if self.reentry == "none":
+                base += " (재진입 없음)"
+            elif self.reentry == "sma":
+                base += f" (재진입: {self.re_n}일선 위)"
         return base
 
     @property
     def lookback(self) -> int:
-        need = {"BH": 1, "FIXED": 1, "TRAIL": 1, "CHANDELIER": self.n + 1, "SMA": self.n}[self.kind]
-        return max(need, self.re_n + 1)
+        need = {"BH": 1, "FIXED": 1, "TRAIL": 1, "CHANDELIER": self.n + 1, "SMA": self.n,
+                "MKT": self.n, "VOLTARGET": self.n + 1}[self.kind]
+        return max(need, self.re_n + 1) if self.kind in ("FIXED", "TRAIL", "CHANDELIER") else need
 
 
 def prepare_bars(bars: pd.DataFrame) -> pd.DataFrame:
@@ -126,7 +137,7 @@ def prepare_bars(bars: pd.DataFrame) -> pd.DataFrame:
     miss = [c for c in need if c not in cols]
     if miss:
         raise ValueError(f"필수 열 누락: {', '.join(miss)}")
-    use = need + (["open"] if "open" in cols else [])
+    use = need + [c for c in ("open", "mkt") if c in cols]
     df = bars[[cols[c] for c in use]].copy()
     df.columns = use
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
@@ -135,7 +146,7 @@ def prepare_bars(bars: pd.DataFrame) -> pd.DataFrame:
     df = df.dropna().sort_values("date")
     if df["date"].duplicated().any():
         raise ValueError("중복 거래일이 있습니다.")
-    px = df[use[1:]]
+    px = df[[c for c in use[1:] if c != "mkt"]]
     if (px <= 0).any().any() or (df["high"] < df["low"]).any():
         raise ValueError("가격이 0 이하이거나 고가<저가인 행이 있습니다.")
     if "open" in df:
@@ -153,10 +164,17 @@ class SimResult:
     returns: np.ndarray            # 일간 포트폴리오 수익률
     exposure: np.ndarray           # 종가 시점 주식 비중
     trades: list[dict[str, Any]] = field(default_factory=list)
+    state: dict[str, Any] = field(default_factory=dict)   # 마지막 종가 기준 상태(실전 신호용)
 
 
-def _indicators(df: pd.DataFrame, n: int) -> dict[str, np.ndarray]:
+def _indicators(df: pd.DataFrame, n: int, kind: str = "", re_n: int = 20) -> dict[str, np.ndarray]:
     c = df["close"].to_numpy(float)
+    if kind == "MKT":
+        if "mkt" not in df:
+            raise ValueError("시장지수 필터에는 mkt(지수 종가) 열이 필요합니다.")
+        sig = df["mkt"].to_numpy(float)
+    else:
+        sig = c
     h = df["high"].to_numpy(float)
     lo = df["low"].to_numpy(float)
     pc = np.r_[np.nan, c[:-1]]
@@ -165,7 +183,10 @@ def _indicators(df: pd.DataFrame, n: int) -> dict[str, np.ndarray]:
     return {
         "atr": s(tr).rolling(n).mean().to_numpy(),
         "hh": s(h).rolling(n).max().to_numpy(),
-        "sma": s(c).rolling(n).mean().to_numpy(),
+        "sma": s(sig).rolling(n).mean().to_numpy(),
+        "sig": sig,
+        "re_sma": s(c).rolling(re_n).mean().to_numpy(),
+        "vol": s(np.log(c / pc)).rolling(n).std().to_numpy() * sqrt(TRADING_DAYS),
     }
 
 
@@ -174,11 +195,14 @@ def simulate(bars: pd.DataFrame, rule: Rule, cost: CostModel = CostModel(), star
     df = bars
     c = df["close"].to_numpy(float)
     o = df["open"].to_numpy(float) if "open" in df else c   # 시가가 없으면 다음날 종가 체결
+    hi_ = df["high"].to_numpy(float)
+    lo_ = df["low"].to_numpy(float)
     T = len(c)
     start = rule.lookback if start is None else start
     if T - start < 30:
         raise ValueError("시뮬레이션 구간이 너무 짧습니다(30거래일 미만).")
-    ind = _indicators(df, rule.n)
+    ind = _indicators(df, rule.n, rule.kind, rule.re_n)
+    band = 0.10
     prev_c = pd.Series(c).shift(1).rolling(rule.re_n).max().to_numpy()   # 직전 re_n일 최고 종가
     cash_d = (1 + cost.cash_rate) ** (1 / TRADING_DAYS) - 1
 
@@ -197,6 +221,13 @@ def simulate(bars: pd.DataFrame, rule: Rule, cost: CostModel = CostModel(), star
         # 1) 전일 종가 신호의 체결
         if pending is not None and t > start:
             side, q = pending
+            # 하한가 잠김(고가=저가, 전일 대비 -29% 이하): 매도 주문이 체결되지 않고 다음 날로 넘어간다
+            if side in ("SELL", "TARGET") and hi_[t] == lo_[t] and c[t] <= c[t - 1] * 0.71:
+                v = cash + shares * c[t]
+                rets[t] = v / v_prev - 1
+                v_prev = v
+                expo[t] = shares * c[t] / v if v > 0 else 0.0
+                continue
             px = o[t]
             if side == "BUY" and cash > 0:
                 shares = cash / (px * (1 + cost.buy_cost))
@@ -205,6 +236,17 @@ def simulate(bars: pd.DataFrame, rule: Rule, cost: CostModel = CostModel(), star
                 stop, risk0 = _initial_stop(rule, t, c, ind, entry)
                 cur_trade = {"entry_date": df["date"].iat[t], "entry": px, "risk0": risk0, "proceeds": 0.0,
                              "cost": shares * px * (1 + cost.buy_cost), "partial": False}
+            elif side == "TARGET":
+                v_now = cash + shares * px
+                gap = q * v_now - shares * px
+                if gap > 0:
+                    buy = min(gap, cash)
+                    shares += buy / (px * (1 + cost.buy_cost))
+                    cash -= buy
+                elif gap < 0:
+                    sell = min(-gap / px, shares)
+                    shares -= sell
+                    cash += sell * px * (1 - cost.sell_cost)
             elif side == "SELL" and shares > 0:
                 sell = shares * q
                 cash += sell * px * (1 - cost.sell_cost)
@@ -224,8 +266,13 @@ def simulate(bars: pd.DataFrame, rule: Rule, cost: CostModel = CostModel(), star
             pending = None
         elif pending is not None and t == start:
             # 시작일: 종가에 B&H와 동일 조건으로 매수(모든 규칙 공통 출발점)
-            shares = cash / (c[t] * (1 + cost.buy_cost))
-            cash = 0.0
+            w0 = 1.0
+            if rule.kind == "VOLTARGET" and not np.isnan(ind["vol"][t]) and ind["vol"][t] > 0:
+                w0 = min(1.0, rule.tv / ind["vol"][t])
+            if rule.kind in ("SMA", "MKT") and not np.isnan(ind["sma"][t]) and ind["sig"][t] < ind["sma"][t]:
+                w0 = 0.0                       # 추세 필터는 첫날부터 규칙대로
+            shares = cash * w0 / (c[t] * (1 + cost.buy_cost))
+            cash = cash * (1 - w0)
             entry, peak, tp_done = c[t], c[t], False
             stop, risk0 = _initial_stop(rule, t, c, ind, entry)
             cur_trade = {"entry_date": df["date"].iat[t], "entry": c[t], "risk0": risk0, "proceeds": 0.0,
@@ -238,15 +285,21 @@ def simulate(bars: pd.DataFrame, rule: Rule, cost: CostModel = CostModel(), star
         expo[t] = shares * c[t] / v if v > 0 else 0.0
 
         # 2) 종가 기준 신호 판정 → 다음 체결일에 실행
-        if t == T - 1 or rule.kind == "BH":
+        if rule.kind == "BH":
+            continue
+        if rule.kind == "VOLTARGET":
+            vt = ind["vol"][t]
+            w = min(1.0, rule.tv / vt) if vt and not np.isnan(vt) and vt > 0 else 1.0
+            if abs(w - expo[t]) > band:
+                pending = ("TARGET", w)
             continue
         if shares > 0:
             peak = max(peak, c[t])
             stop = _update_stop(rule, t, c, ind, entry, peak, stop)
             if tp_done:
                 stop = max(stop, entry * (1 + cost.buy_cost) / (1 - cost.sell_cost))   # 본전 손절
-            if rule.kind == "SMA":
-                hit = not np.isnan(ind["sma"][t]) and c[t] < ind["sma"][t]
+            if rule.kind in ("SMA", "MKT"):
+                hit = not np.isnan(ind["sma"][t]) and ind["sig"][t] < ind["sma"][t]
                 if tp_done:
                     hit = hit or c[t] <= stop
             else:
@@ -257,14 +310,20 @@ def simulate(bars: pd.DataFrame, rule: Rule, cost: CostModel = CostModel(), star
                 pending = ("SELL", min(1.0, rule.tp_frac))
                 tp_done = True
         else:
-            if rule.kind == "SMA":
-                if not np.isnan(ind["sma"][t]) and c[t] > ind["sma"][t]:
+            if rule.kind in ("SMA", "MKT"):
+                if not np.isnan(ind["sma"][t]) and ind["sig"][t] > ind["sma"][t]:
                     pending = ("BUY", 1.0)
             elif rule.reentry == "breakout" and not np.isnan(prev_c[t]) and c[t] > prev_c[t]:
                 pending = ("BUY", 1.0)
+            elif rule.reentry == "sma" and not np.isnan(ind["re_sma"][t]) and c[t] > ind["re_sma"][t]:
+                pending = ("BUY", 1.0)
 
     s = slice(start, T)
-    return SimResult(rule, pd.DatetimeIndex(df["date"].iloc[s]), rets[s], expo[s], trades)
+    state = {"date": df["date"].iat[T - 1], "close": c[T - 1], "exposure": expo[T - 1],
+             "stop": stop if shares > 0 and stop > 0 else None, "entry": entry if shares > 0 else None,
+             "next_action": pending, "take_profit_done": tp_done,
+             "take_profit_price": (entry + rule.tp_r * risk0) if (shares > 0 and rule.tp_r and risk0 > 0 and not tp_done) else None}
+    return SimResult(rule, pd.DatetimeIndex(df["date"].iloc[s]), rets[s], expo[s], trades, state)
 
 
 def _initial_stop(rule: Rule, t: int, c, ind, entry: float) -> tuple[float, float]:
@@ -410,7 +469,30 @@ RULE_GRID: dict[str, list[Rule]] = {
     "샹들리에+2R 부분익절": [Rule("CHANDELIER", k=k, n=22, tp_r=2.0, tp_frac=1 / 3) for k in (2.5, 3.0, 3.5, 4.0)],
     "고정 손절+2R 전량익절": [Rule("FIXED", pct=p, tp_r=2.0, tp_frac=1.0) for p in (0.10, 0.15, 0.20)],
 }
+# 2차 등록(2026-11-30, 1차 실데이터 결과를 본 뒤 추가 → 같은 데이터에서의 결과는 탐색적,
+# 판정은 별도 홀드아웃 종목군에서 내린다. 시험 수는 DSR·본페로니에 모두 합산된다)
+RULE_GRID_V2: dict[str, list[Rule]] = {
+    "추적 손절+추세 재진입": [Rule("TRAIL", pct=p, reentry="sma", re_n=200) for p in (0.15, 0.20, 0.25, 0.30)],
+    "재앙 손절(재진입 없음)": [Rule("TRAIL", pct=p, reentry="none") for p in (0.30, 0.40, 0.50)],
+    "변동성 목표 비중": [Rule("VOLTARGET", tv=v, n=60) for v in (0.20, 0.25, 0.30, 0.40)],
+    "시장 추세 필터": [Rule("MKT", n=n) for n in (100, 150, 200)],
+}
+FULL_GRID: dict[str, list[Rule]] = {**RULE_GRID, **RULE_GRID_V2}
 BASELINE = Rule("BH")
+
+
+def usable_grid(df: pd.DataFrame, grid: dict[str, list[Rule]]) -> dict[str, list[Rule]]:
+    """mkt 열이 없으면 시장 필터 규칙군을 뺀다."""
+    return {k: v for k, v in grid.items() if "mkt" in df or all(r.kind != "MKT" for r in v)}
+
+
+def attach_market(bars: pd.DataFrame, index_bars: pd.DataFrame) -> pd.DataFrame:
+    """종목 일봉에 같은 날짜의 지수 종가(mkt)를 붙인다. 지수가 없는 날은 직전 값."""
+    a = bars.copy()
+    a["date"] = pd.to_datetime(a["date"])
+    m = index_bars[["date", "close"]].rename(columns={"close": "mkt"}).copy()
+    m["date"] = pd.to_datetime(m["date"])
+    return pd.merge_asof(a.sort_values("date"), m.sort_values("date"), on="date")
 
 
 def n_trials(grid: dict[str, list[Rule]] = RULE_GRID) -> int:
@@ -431,7 +513,7 @@ def walk_forward(bars: pd.DataFrame, family: list[Rule], cost: CostModel = CostM
     years = dates.year
     uniq = sorted(set(years))
     first_test = uniq[0] + train_years
-    oos_s, oos_b, oos_e, picks = [], [], [], []
+    oos_s, oos_b, oos_e, oos_d, picks = [], [], [], [], []
     for y0 in range(first_test, uniq[-1] + 1, test_years):
         test = (years >= y0) & (years < y0 + test_years)
         train = (years >= y0 - train_years) & (years < y0)
@@ -442,6 +524,7 @@ def walk_forward(bars: pd.DataFrame, family: list[Rule], cost: CostModel = CostM
         oos_s.append(sims[best].returns[test])
         oos_b.append(base.returns[test])
         oos_e.append(sims[best].exposure[test])
+        oos_d.append(dates[test])
     if not oos_s:
         raise ValueError(f"워크포워드에 필요한 기간이 부족합니다(훈련 {train_years}년 + 시험 1년 이상, 지표 준비기간 별도).")
     s, b, e = np.concatenate(oos_s), np.concatenate(oos_b), np.concatenate(oos_e)
@@ -449,7 +532,15 @@ def walk_forward(bars: pd.DataFrame, family: list[Rule], cost: CostModel = CostM
     # 낙폭 감소와 '타이밍으로' 얻는 낙폭 감소를 구분하기 위한 비교 대상(재조정 비용은 무시 → 기준선에 약간 유리).
     w = float(e.mean())
     cash_d = (1 + cost.cash_rate) ** (1 / TRADING_DAYS) - 1
-    return {"strat": s, "base": b, "matched": w * b + (1 - w) * cash_d, "exposure": w, "picks": picks}
+    return {"strat": s, "base": b, "matched": w * b + (1 - w) * cash_d, "exposure": w, "picks": picks,
+            "dates": pd.DatetimeIndex(np.concatenate([d.to_numpy() for d in oos_d])),
+            "last_pick": best_rule_now(sims, base, years, uniq[-1], train_years, objective, cost)}
+
+
+def best_rule_now(sims, base, years, last_year, train_years, objective, cost):
+    """실전용: 가장 최근 train_years 성과로 고른 '지금 쓸' 설정(표본외 성과와 무관)."""
+    train = (years > last_year - train_years) & (years <= last_year)
+    return max(sims, key=lambda r: metrics(sims[r].returns[train], cost.cash_rate)[objective])
 
 
 # ---------------------------------------------------------------------------
@@ -485,8 +576,8 @@ def verify_symbol(bars: pd.DataFrame, cost: CostModel = CostModel(), grid: dict[
                   train_years: int = 3, boot_reps: int = 500, null_reps: int = 100,
                   seed: int = 0, progress=None) -> dict[str, Any]:
     """한 종목에 대해 규칙군별 워크포워드 → 부트스트랩 → DSR → 귀무모형 검정."""
-    grid = grid or RULE_GRID
     df = prepare_bars(bars)
+    grid = usable_grid(df, grid or FULL_GRID)
     start = max(r.lookback for fam in grid.values() for r in fam)
     trials = n_trials(grid)
     # 모든 후보의 '전체기간 초과수익 샤프' 분산 → DSR의 다중검정 기준선
@@ -544,58 +635,126 @@ def verify_symbol(bars: pd.DataFrame, cost: CostModel = CostModel(), grid: dict[
 # ---------------------------------------------------------------------------
 # 여러 종목 패널 검증 (한 종목 결과보다 이것이 결론의 근거가 되어야 한다)
 # ---------------------------------------------------------------------------
-def verify_panel(bars_by_symbol: dict[str, pd.DataFrame], cost: CostModel = CostModel(),
-                 grid: dict[str, list[Rule]] | None = None, train_years: int = 3,
-                 boot_reps: int = 2000, seed: int = 0, progress=None, min_symbols: int = 10) -> pd.DataFrame:
-    """종목별 표본외 Δ지표를 모아 종목 단위 부트스트랩으로 평균 효과의 신뢰구간을 낸다.
-    종목 간 상관이 있으면 실제 불확실성은 이보다 크다(같은 시장 충격을 공유)."""
-    grid = grid or RULE_GRID
-    per: dict[str, list[dict[str, float]]] = {k: [] for k in grid}
-    syms = list(bars_by_symbol)
-    for j, sym in enumerate(syms):
-        if progress:
-            progress(j / max(len(syms), 1), sym)
+def _panel_matrix(bars_by_symbol, fam, cost, train_years, start):
+    S, B, M, E = {}, {}, {}, {}
+    for sym, raw in bars_by_symbol.items():
         try:
-            df = prepare_bars(bars_by_symbol[sym])
-            start = max(r.lookback for fam in grid.values() for r in fam)
-            for name, fam in grid.items():
-                wf = walk_forward(df, fam, cost, train_years=train_years, start=start)
-                ms, mb = metrics(wf["strat"], cost.cash_rate), metrics(wf["base"], cost.cash_rate)
-                mm = metrics(wf["matched"], cost.cash_rate)
-                row = {k: ms[k] - mb[k] for k in ("CAGR", "Sharpe", "MDD")}
-                row.update(MDDm=ms["MDD"] - mm["MDD"], CVaRm=ms["CVaR5(일)"] - mm["CVaR5(일)"], expo=wf["exposure"])
-                per[name].append(row)
+            df = prepare_bars(raw)
+            wf = walk_forward(df, fam, cost, train_years=train_years, start=start)
         except ValueError:
             continue
+        S[sym] = pd.Series(wf["strat"], wf["dates"])
+        B[sym] = pd.Series(wf["base"], wf["dates"])
+        M[sym] = pd.Series(wf["matched"], wf["dates"])
+        E[sym] = wf["exposure"]
+    if not S:
+        return None
+    S = pd.DataFrame(S).sort_index()
+    return S, pd.DataFrame(B).reindex(S.index), pd.DataFrame(M).reindex(S.index), E
+
+
+def _col_stats(X: np.ndarray, rf_d: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """열(종목)별 샤프·연로그수익·MDD. NaN(미상장일)은 제외/무변동 처리."""
+    mu = np.nanmean(X, axis=0)
+    sd = np.nanstd(X, axis=0, ddof=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        sharpe = np.where(sd > 1e-12, (mu - rf_d) / sd * sqrt(TRADING_DAYS), 0.0)
+    lg = np.nanmean(np.log1p(X), axis=0) * TRADING_DAYS
+    eq = np.cumprod(1 + np.nan_to_num(X), axis=0)
+    mdd = (eq / np.maximum.accumulate(eq, axis=0) - 1).min(axis=0)
+    return sharpe, lg, mdd
+
+
+def verify_panel(bars_by_symbol: dict[str, pd.DataFrame], cost: CostModel = CostModel(),
+                 grid: dict[str, list[Rule]] | None = None, train_years: int = 3,
+                 boot_reps: int = 2000, seed: int = 0, progress=None, min_symbols: int = 10,
+                 mean_block: float = 20.0, n_tests: int | None = None) -> pd.DataFrame:
+    """여러 종목 표본외 결과의 평균 효과를 '날짜 블록 동시 재표집'으로 검정한다.
+    모든 종목에서 같은 날짜 블록을 함께 뽑으므로 종목 간 상관(공통 시장 충격)이 보존된다.
+    여러 규칙군을 동시에 시험하므로 신뢰구간은 본페로니 보정(1 − 0.05/규칙군 수)으로 넓힌다."""
+    grid = grid or FULL_GRID
+    any_df = prepare_bars(next(iter(bars_by_symbol.values())))
+    grid = usable_grid(any_df, grid)
+    k = n_tests or len(grid)
+    lo_q, hi_q = 0.025 / k, 1 - 0.025 / k
+    start = max(r.lookback for fam in grid.values() for r in fam)
+    rf_d = (1 + cost.cash_rate) ** (1 / TRADING_DAYS) - 1
     rng = np.random.default_rng(seed)
     rows = []
-    for name, lst in per.items():
-        if len(lst) < 2:
+    for i, (name, fam) in enumerate(grid.items()):
+        if progress:
+            progress(i / len(grid), name)
+        pm = _panel_matrix(bars_by_symbol, fam, cost, train_years, start)
+        if pm is None:
             continue
-        d = pd.DataFrame(lst)
-        boots = {k: np.array([d[k].to_numpy()[rng.integers(len(d), size=len(d))].mean() for _ in range(boot_reps)])
-                 for k in d.columns}
+        S, B, M, E = pm
+        Sx, Bx, Mx = S.to_numpy(), B.to_numpy(), M.to_numpy()
+
+        def stat(ix):
+            ss, sl, sm = _col_stats(Sx[ix], rf_d)
+            bs, bl, bm = _col_stats(Bx[ix], rf_d)
+            _, _, mm = _col_stats(Mx[ix], rf_d)
+            return np.array([np.mean(ss - bs), np.mean(sl - bl), np.mean(sm - mm), np.mean(sm - bm)])
+
+        real = stat(np.arange(len(S)))
+        bt_ = np.array([stat(stationary_bootstrap_indices(len(S), mean_block, rng)) for _ in range(boot_reps)])
+        q = lambda j: (np.quantile(bt_[:, j], lo_q), np.quantile(bt_[:, j], hi_q))
+        sh_lo, sh_hi = q(0)
+        mm_lo, mm_hi = q(2)
+        port_s = metrics(np.nan_to_num(S.mean(axis=1).to_numpy()), cost.cash_rate)
+        port_b = metrics(np.nan_to_num(B.mean(axis=1).to_numpy()), cost.cash_rate)
+        n = S.shape[1]
+        if n < min_symbols:
+            verdict = f"종목 수 부족(최소 {min_symbols}개, 참고용)"
+        elif sh_lo > 0:
+            verdict = "샤프 개선 입증"
+        elif sh_hi < 0:
+            verdict = "샤프 악화 입증"
+        elif mm_lo > 0:
+            verdict = "보험 효과 입증(동일비중 대비 낙폭 축소, 샤프 손실 미입증)"
+        elif mm_hi < 0:
+            verdict = "역효과: 비중만 줄인 것보다 낙폭 큼"
+        else:
+            verdict = "효과 미입증"
         rows.append({
-            "규칙군": name, "종목 수": len(d),
-            "샤프 개선 종목 비율": float((d["Sharpe"] > 0).mean()),
-            "평균 ΔSharpe": d["Sharpe"].mean(),
-            "ΔSharpe 95%CI": f"[{np.quantile(boots['Sharpe'], .025):+.2f}, {np.quantile(boots['Sharpe'], .975):+.2f}]",
-            "평균 ΔCAGR": d["CAGR"].mean(),
-            "평균 주식비중": d["expo"].mean(),
-            "평균 ΔMDD(B&H 대비)": d["MDD"].mean(),
-            "평균 ΔMDD(동일비중 대비)": d["MDDm"].mean(),
-            "ΔMDD(동일비중) 95%CI": f"[{np.quantile(boots['MDDm'], .025):+.1%}, {np.quantile(boots['MDDm'], .975):+.1%}]",
-            "판정": (f"종목 수 부족(최소 {min_symbols}개 필요, 참고용)" if len(d) < min_symbols else
-                    "샤프 개선 입증" if np.quantile(boots["Sharpe"], .025) > 0 else
-                    "샤프 악화 입증" if np.quantile(boots["Sharpe"], .975) < 0 else
-                    "보험 효과 입증(동일비중 대비 낙폭·꼬리손실 축소)" if min(np.quantile(boots["MDDm"], .025),
-                                                                 np.quantile(boots["CVaRm"], .025)) > 0 else
-                    "역효과: 비중만 줄인 것보다 낙폭 큼" if np.quantile(boots["MDDm"], .975) < 0 else
-                    "효과 미입증(낙폭 축소는 비중 축소 수준)" if np.quantile(boots["MDD"], .025) > 0 else "효과 미입증"),
+            "규칙군": name, "종목 수": n, "평균 주식비중": float(np.mean(list(E.values()))),
+            "평균 ΔSharpe": real[0], f"ΔSharpe {1 - 0.05 / k:.1%}CI": f"[{sh_lo:+.2f}, {sh_hi:+.2f}]",
+            "평균 Δ연수익(로그)": real[1], "평균 ΔMDD(동일비중 대비)": real[2],
+            f"ΔMDD(동일비중) CI": f"[{mm_lo:+.1%}, {mm_hi:+.1%}]",
+            "동일가중 포트 CAGR 전략/B&H": f"{port_s['CAGR']:.1%} / {port_b['CAGR']:.1%}",
+            "동일가중 포트 MDD 전략/B&H": f"{port_s['MDD']:.0%} / {port_b['MDD']:.0%}",
+            "판정": verdict,
         })
     if progress:
         progress(1.0, "완료")
     return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------
+# 실전 신호: 오늘 종가 기준으로 내일 할 일
+# ---------------------------------------------------------------------------
+def current_plan(bars: pd.DataFrame, family: list[Rule], cost: CostModel = CostModel(),
+                 train_years: int = 3, entry_date: str | None = None) -> dict[str, Any]:
+    """규칙군에서 최근 train_years 성과로 고른 설정을 오늘까지 적용한 상태와 내일 행동.
+    entry_date를 주면 그날 매수한 것으로 보고 손절선을 계산한다(실제 매수일 반영)."""
+    df = prepare_bars(bars)
+    start = max(r.lookback for r in family)
+    if entry_date is not None:
+        pos = int(np.searchsorted(df["date"].to_numpy(), np.datetime64(pd.Timestamp(entry_date))))
+        start = max(start, min(pos, len(df) - 31))
+    sims = {r: simulate(df, r, cost, start) for r in family}
+    years = sims[family[0]].dates.year
+    rule = best_rule_now(sims, None, years, int(years.max()), train_years, "Sharpe", cost) if len(set(years)) > train_years else family[0]
+    st_ = sims[rule].state
+    act = st_["next_action"]
+    idle = ("보유 유지" if st_["exposure"] > 0.01 else
+            "규칙상 미보유(현금) — 실제로 보유 중이면 규칙 기준 매도 대상, 재진입 조건 대기")
+    action = (idle if act is None else
+              "전량 매도" if act[0] == "SELL" and act[1] >= 1 else
+              f"{act[1]:.0%} 부분 매도" if act[0] == "SELL" else
+              "매수(재진입)" if act[0] == "BUY" else f"비중을 {act[1]:.0%}로 조정")
+    return {"규칙": rule.label, "기준일": st_["date"], "종가": st_["close"], "현재 비중": st_["exposure"],
+            "손절선": st_["stop"], "익절가": st_["take_profit_price"], "내일 행동": action}
 
 
 def load_multi_csv(path_or_buffer) -> dict[str, pd.DataFrame]:

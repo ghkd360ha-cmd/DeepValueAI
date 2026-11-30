@@ -50,7 +50,7 @@ except ValueError as exc:
     st.error(str(exc))
     st.stop()
 
-tabs = st.tabs(["요약·보유종목", "일봉 데이터", "신규 매수 계산", "시뮬레이션·주의사항", "규칙 검증(백테스트)"])
+tabs = st.tabs(["요약·보유종목", "일봉 데이터", "신규 매수 계산", "시뮬레이션·주의사항", "규칙 검증(백테스트)", "실전 신호"])
 
 with tabs[0]:
     st.subheader("보유종목 입력·관리")
@@ -261,10 +261,10 @@ with tabs[3]:
 with tabs[4]:
     st.subheader("손절·익절 규칙 검증: 내 종목에서도 통하는가?")
     st.markdown("""
-    **무엇을 검증하나:** 문헌에서 가져온 6개 규칙군(사전 고정 27개 설정)을 매수 후 보유와 비교합니다.
+    **무엇을 검증하나:** 사전 등록한 10개 규칙군(41개 설정: 1차 6개군 27개 + 2차 4개군 14개)을 매수 후 보유와 비교합니다.
     1. **워크포워드:** 과거 3년 성과로만 설정을 고르고, 다음 1년에 적용한 *표본 외* 수익만 평가합니다.
     2. **부트스트랩:** 같은 날짜 블록을 다시 뽑아 Δ샤프·Δ최대낙폭의 95% 신뢰구간을 냅니다.
-    3. **디플레이티드 샤프(DSR):** 27개를 시험해 가장 좋아 보이는 것을 고른 '운'을 할인합니다.
+    3. **디플레이티드 샤프(DSR):** 41개를 시험해 가장 좋아 보이는 것을 고른 '운'을 할인합니다.
     4. **동일비중 기준선:** 손절은 주식을 덜 들고 있어서 낙폭이 저절로 줄어듭니다. 그래서 낙폭은 *같은 평균비중으로 그냥 보유한 경우*와 비교합니다.
     5. **귀무모형:** 일봉 순서를 섞어 추세를 없앤 가상 경로에서도 같은 개선이 나오면 실력이 아닙니다.
 
@@ -282,6 +282,14 @@ with tabs[4]:
         db_syms = list_symbols_with_bars()
         picks = st.multiselect("또는 저장된 일봉에서 선택 (시가 없음 → 다음날 종가 체결)", db_syms)
         data = {s: get_bars(s) for s in picks}
+    mkt_up = st.file_uploader("(선택) 시장지수 일봉 CSV (date,close) — 넣으면 '시장 추세 필터' 규칙도 검증", type=["csv"], key="mkt_csv")
+    if mkt_up is not None and data:
+        try:
+            idx = pd.read_csv(mkt_up)
+            idx.columns = [c.lower() for c in idx.columns]
+            data = {k: bt.attach_market(v, idx) for k, v in data.items()}
+        except Exception as exc:
+            st.error(f"지수 CSV 읽기 실패: {exc}")
     c1, c2, c3, c4 = st.columns(4)
     sell_tax = c1.number_input("매도세 (%)", 0.0, 1.0, bt.CostModel.sell_tax * 100, 0.01, format="%.2f") / 100
     slip_bt = c2.number_input("편도 슬리피지 (%)", 0.0, 2.0, bt.CostModel.slippage * 100, 0.05, format="%.2f") / 100
@@ -330,3 +338,46 @@ with tabs[4]:
     최대낙폭과 꼬리손실이 유의하게 줄었습니다 · *효과 미입증*: 이 데이터로는 B&H와 구분되지 않습니다 · *유해*: 유의하게 나빠졌습니다.
     한 종목 결과는 우연에 취약하므로 여러 종목 종합 결과와 본인 매매일지를 함께 보세요. 과거 검증이 미래 수익을 보장하지 않습니다.
     """)
+
+with tabs[5]:
+    st.subheader("실전 신호: 오늘 종가 기준, 다음 거래일에 할 일")
+    st.markdown("""
+    **먼저 읽으세요.** 여기서 고르는 규칙은 '규칙 검증' 탭의 **여러 종목 종합(패널)** 에서
+    *샤프 개선 입증* 또는 *보험 효과 입증* 판정을 받은 규칙군만 쓰는 것이 원칙입니다.
+    검증을 통과한 규칙이 없다면 가격 규칙 대신 **비중 상한 + 위험예산 사이징**(신규 매수 탭)으로 관리하세요.
+    이 화면은 주문을 내지 않습니다.
+    """)
+    fam_name = st.selectbox("적용할 규칙군", list(bt.FULL_GRID))
+    sig_up = st.file_uploader("보유 종목 일봉 CSV (symbol,date,open,high,low,close[,mkt])", type=["csv"], key="sig_csv")
+    entry_map_txt = st.text_area("(선택) 종목별 실제 매수일  예) 005930,2024-03-15  한 줄에 하나", "")
+    log_it = st.checkbox("계산 결과를 전진검증 기록(data/signal_log.csv)에 남기기", value=True,
+                         help="과거 백테스트가 아닌 '미래에 실제로 낸 신호'의 성과를 쌓는 유일한 방법입니다. 6~12개월 뒤 매매일지와 대조하세요.")
+    if sig_up is not None and st.button("신호 계산"):
+        try:
+            sig_data = bt.load_multi_csv(sig_up)
+            entries = {}
+            for line in entry_map_txt.splitlines():
+                if "," in line:
+                    k, v = line.split(",", 1)
+                    entries[k.strip()] = v.strip()
+            out = []
+            for sym, df in sig_data.items():
+                try:
+                    fam = bt.usable_grid(bt.prepare_bars(df), {fam_name: bt.FULL_GRID[fam_name]}).get(fam_name)
+                    if not fam:
+                        raise ValueError("이 규칙군은 mkt(지수) 열이 필요합니다.")
+                    plan = bt.current_plan(df, fam, train_years=3, entry_date=entries.get(sym))
+                    out.append({"종목": sym, **plan})
+                except ValueError as exc:
+                    out.append({"종목": sym, "내일 행동": f"계산 불가: {exc}"})
+            st.dataframe(pd.DataFrame(out), use_container_width=True, hide_index=True)
+            if log_it:
+                from pathlib import Path
+                log_path = Path(__file__).with_name("data") / "signal_log.csv"
+                log_path.parent.mkdir(exist_ok=True)
+                rec = pd.DataFrame(out).assign(규칙군=fam_name, 기록시각=pd.Timestamp.now().isoformat(timespec="seconds"))
+                rec.to_csv(log_path, mode="a", header=not log_path.exists(), index=False, encoding="utf-8-sig")
+                st.success(f"전진검증 기록 저장: {log_path}")
+            st.caption("규칙 설정은 최근 3년 성과로 자동 선택됩니다. 손절선은 종가로 판정하고 다음 날 시가 체결을 가정합니다. 갭하락·하한가에서는 손절선보다 낮게 체결될 수 있습니다.")
+        except Exception as exc:
+            st.error(str(exc))
