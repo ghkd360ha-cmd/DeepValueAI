@@ -70,7 +70,7 @@ with st.sidebar:
         up = st.file_uploader(f"{MARKET_LABELS[m]} 월별 CSV", type=["csv"], key=f"up_{m}",
                               disabled=src != "CSV 업로드")
         use_fred = False
-        if m == "US":
+        if m == "US" and src == "CSV 업로드":   # 실데이터에는 FRED가 이미 포함, 데모에는 섞으면 안 됨
             use_fred = st.checkbox("FRED 공개 데이터로 빈 칸 보완(인터넷 필요)", key="fred", value=False)
         sources[m] = (src, up, use_fred)
         st.download_button(f"{MARKET_LABELS[m]} CSV 양식", template_csv(m).encode("utf-8-sig"),
@@ -112,8 +112,6 @@ for m, (src, up, use_fred) in sources.items():
                 fred_frame, prov = _fred()
                 frame = combine(frame, fred_frame)
                 provenance[m] = prov
-                if src != "CSV 업로드":
-                    st.warning("데모·실데이터 위에 실제 FRED 값을 섞으면 의미가 없습니다. FRED 보완은 CSV 업로드와 함께 쓰세요.")
             except FredUnavailable as exc:
                 st.warning(f"FRED 보완 실패 — CSV 값만 사용합니다. ({exc})")
         res = score_market(frame, m, window=window, min_periods=min_periods, heat_weights=weights, apply_lag=apply_lag)

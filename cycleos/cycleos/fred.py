@@ -89,8 +89,9 @@ def build_us_frame(fetch: Callable[[str], str] = http_get, columns=None) -> Tupl
 
 def combine(primary: pd.DataFrame, secondary: pd.DataFrame) -> pd.DataFrame:
     """load_frame 결과 2개 결합: primary(사용자 CSV) 우선, 비어 있는 칸만 secondary(FRED)로 채움."""
-    idx = primary.index.union(secondary.index)
-    full = pd.period_range(idx.min(), idx.max(), freq="M")
+    # 과거 쪽으로는 이력을 늘릴 수 있지만, 기준월은 primary(사용자 데이터)의 마지막 월을 넘지 않는다.
+    # (넘으면 밸류에이션이 비어 있는 '최신 월'이 생겨 과열 지수가 미산출되는 결함 — v0.3.2 수정)
+    full = pd.period_range(min(primary.index.min(), secondary.index.min()), primary.index.max(), freq="M")
     a = primary.drop(columns="date").reindex(full)
     b = secondary.drop(columns="date").reindex(full)
     out = a.combine_first(b)[a.columns]

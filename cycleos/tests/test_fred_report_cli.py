@@ -75,3 +75,13 @@ def test_cli(tmp_path, capsys):
     assert rc == 0 and "합성(가상)" in out.read_text(encoding="utf-8") and sc.stat().st_size > 1000
     assert cli.main(["--market", "US", "--csv", str(ROOT / "data" / "demo_kr_SYNTHETIC.csv")]) == 2
     assert cli.main(["--market", "KR", "--csv", str(tmp_path / "nope.csv")]) == 2
+
+
+def test_combine_does_not_extend_asof_beyond_primary():
+    idx_a = pd.period_range("2020-01", "2022-10", freq="M")
+    idx_b = pd.period_range("2015-01", "2022-11", freq="M")
+    a = pd.DataFrame({"date": idx_a.to_timestamp(how="end"), "x": 1.0}, index=idx_a)
+    b = pd.DataFrame({"date": idx_b.to_timestamp(how="end"), "x": 2.0, "y": 3.0}, index=idx_b)
+    out = fred.combine(a, b)
+    assert str(out.index[-1]) == "2022-10" and str(out.index[0]) == "2015-01"
+    assert (out.loc[pd.Period("2020-01", "M"):, "x"] == 1.0).all()
