@@ -21,7 +21,9 @@ from . import ecos, shiller
 from .. import fred
 
 OUT = Path(__file__).resolve().parents[2] / "data" / "real"
-START, END = "200001", "202612"
+START = "200001"
+END = f"{pd.Timestamp.now().year}12"   # v0.3.2: 하드코딩(202612) 제거 — 해가 바뀌어도 새 데이터 수집
+REFRESH = True                          # 갱신 명령은 항상 원천에서 다시 받음(캐시는 오프라인 폴백용)
 
 
 def yoy(s: pd.Series) -> pd.Series:
@@ -37,7 +39,7 @@ def _meta(s: pd.Series, note: str = "") -> Dict[str, str]:
 
 
 def build_kr() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
-    E = lambda code, item: ecos.series(code, "M", START, END, item)
+    E = lambda code, item: ecos.series(code, "M", START, END, item, refresh=REFRESH)
     per = E("901Y014", "1110000")
     close = E("901Y014", "1070000")
     divy = E("901Y014", "1100000")
@@ -76,7 +78,7 @@ def build_kr() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
     tv.attrs.update(source="ECOS 901Y014 1060200", unit="%")
     put("turnover_vs_12m_pct", tv, "당월 일평균 거래대금 ÷ 직전 12개월 평균")
     if ecos._key() != "sample":   # 본인 키: 일별 KOSPI로 정확한 200거래일 이동평균
-        daily = ecos.series("802Y001", "D", "19990101", END + "31" if len(END) == 6 else END, "0001000")
+        daily = ecos.series("802Y001", "D", "19990101", END + "31", "0001000", refresh=REFRESH)
         ratio = (daily / daily.rolling(200, min_periods=200).mean() - 1) * 100
         ma = ratio.dropna().groupby(ratio.dropna().index.to_period("M")).last()
         ma.attrs.update(source="ECOS 802Y001 0001000(일별) 200거래일 이동평균", unit="%")
@@ -105,7 +107,7 @@ def build_kr() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
 
 
 def build_us() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
-    sh = shiller.parse(shiller.download())
+    sh = shiller.parse(shiller.download(refresh=REFRESH))
     if sh.attrs.get("partial_last"):
         sh = sh.iloc[:-1]          # 월중 값으로 채워진 미완성 마지막 월 제외
     fr, fprov = fred.build_us_frame(columns=["baa_spread_bp", "nfci", "bus_loan_delinq_pct", "sloos_net_tightening_pct",
@@ -160,7 +162,8 @@ def merge_manual(kr: pd.DataFrame, manual_path: Path) -> Tuple[pd.DataFrame, lis
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     allprov = {"built_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-               "ecos_key": "sample(공개 시험키)" if ecos._key() == "sample" else "user key"}
+               "ecos_key": "sample(공개 시험키)" if ecos._key() == "sample" else "user key",
+               "refresh": REFRESH}
     kr, krp, kprov = build_kr()
     if MANUAL_KR.exists():
         try:
@@ -179,8 +182,14 @@ def main() -> None:
     usp.to_csv(OUT / "us_price.csv", index=False)
     allprov["US"] = uprov
     print("US", us.shape, us["date"].iloc[0], us["date"].iloc[-1])
+    allprov["cache_fallbacks"] = ecos.WARNINGS + shiller.WARNINGS
+    if allprov["cache_fallbacks"]:
+        print("경고: 일부 원천 갱신 실패로 이전 캐시를 사용했습니다:", len(allprov["cache_fallbacks"]), "건")
     (OUT / "provenance.json").write_text(json.dumps(allprov, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":
+    import sys as _sys
+    if "--offline" in _sys.argv:   # 네트워크 없이 캐시만으로 재구성
+        REFRESH = False
     main()

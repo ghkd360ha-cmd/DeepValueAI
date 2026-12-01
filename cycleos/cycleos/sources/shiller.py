@@ -17,6 +17,7 @@ import pandas as pd
 
 PAGE = "https://shillerdata.com/"
 CACHE = Path(__file__).resolve().parents[2] / "data" / "raw_cache" / "shiller" / "ie_data.xls"
+WARNINGS: list = []
 
 
 def decimal_to_period(x: float) -> pd.Period:
@@ -31,11 +32,17 @@ def decimal_to_period(x: float) -> pd.Period:
 def download(refresh: bool = False) -> Path:
     if CACHE.exists() and not refresh:
         return CACHE
-    html = urllib.request.urlopen(PAGE, timeout=30).read().decode("utf-8", "ignore")  # noqa: S310
-    m = re.search(r'href="(//img1\.wsimg\.com/[^"]+/ie_data\.xls[^"]*)"', html)
-    if not m:
-        raise RuntimeError("shillerdata.com 에서 ie_data.xls 링크를 찾지 못했습니다.")
-    data = urllib.request.urlopen("https:" + m.group(1), timeout=60).read()  # noqa: S310
+    try:
+        html = urllib.request.urlopen(PAGE, timeout=30).read().decode("utf-8", "ignore")  # noqa: S310
+        m = re.search(r'href="(//img1\.wsimg\.com/[^"]+/ie_data\.xls[^"]*)"', html)
+        if not m:
+            raise RuntimeError("shillerdata.com 에서 ie_data.xls 링크를 찾지 못했습니다.")
+        data = urllib.request.urlopen("https:" + m.group(1), timeout=60).read()  # noqa: S310
+    except Exception as exc:
+        if CACHE.exists():
+            WARNINGS.append(f"Shiller 갱신 실패({type(exc).__name__}: {str(exc)[:120]})→이전 파일 사용")
+            return CACHE
+        raise
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     CACHE.write_bytes(data)
     return CACHE

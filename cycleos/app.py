@@ -33,8 +33,13 @@ st.title("CycleOS KR·US | 마켓 사이클 위치 진단")
 st.caption(f"v{__version__} · 『{BOOK['title_ko']}』({BOOK['author']}) 관점을 데이터로 구조화한 의사결정 보조 도구 · 예측/매매 신호 아님")
 
 
+def _mtime(*paths) -> tuple:
+    return tuple(Path(p).stat().st_mtime_ns if Path(p).exists() else 0 for p in paths)
+
+
 @st.cache_data(show_spinner=False)
-def _load_path(path: str, market: str):
+def _load_path(path: str, market: str, mtime: tuple = ()):
+    """mtime 을 키에 포함: 데이터 재구축 후 앱을 재시작하지 않아도 새 파일을 읽음(v0.3.2)."""
     return load_frame(path, market)
 
 
@@ -44,7 +49,7 @@ def _load_bytes(data: bytes, market: str):
 
 
 @st.cache_data(show_spinner="워크포워드 백테스트 계산 중…")
-def _backtest(market: str, window: int, minp: int, lag: bool, wts: tuple, lo: int, hi: int):
+def _backtest(market: str, window: int, minp: int, lag: bool, wts: tuple, lo: int, hi: int, mtime: tuple = ()):
     from cycleos.backtest import evaluate, load_price, threshold_grid
     frame, _ = load_frame(str(REAL[market]), market)
     res = score_market(frame, market, window=window, min_periods=minp, heat_weights=dict(wts), apply_lag=lag)
@@ -102,10 +107,10 @@ for m, (src, up, use_fred) in sources.items():
             frame, rep = _load_bytes(up.getvalue(), m)
             synthetic[m] = False
         elif src == REAL_LABEL:
-            frame, rep = _load_path(str(REAL[m]), m)
+            frame, rep = _load_path(str(REAL[m]), m, _mtime(REAL[m]))
             synthetic[m] = False
         else:
-            frame, rep = _load_path(str(DEMO[m]), m)
+            frame, rep = _load_path(str(DEMO[m]), m, _mtime(DEMO[m]))
             synthetic[m] = True
         if use_fred:
             try:
@@ -321,7 +326,7 @@ with tabs[5]:
         if not PRICE[m].exists():
             st.warning(f"{MARKET_LABELS[m]}: 가격 파일이 없습니다.")
             continue
-        ev, grid = _backtest(m, window, min_periods, apply_lag, tuple(sorted(weights.items())), lo, hi)
+        ev, grid = _backtest(m, window, min_periods, apply_lag, tuple(sorted(weights.items())), lo, hi, _mtime(REAL[m], PRICE[m]))
         st.subheader(f"{MARKET_LABELS[m]} 워크포워드 검증 ({ev['first']}~, 12M 결과 확인 마지막 월 {ev['last_with_fwd12']})")
         from cycleos.backtest_report import _verdict
         st.markdown("**결론:** " + _verdict(ev["full"]))

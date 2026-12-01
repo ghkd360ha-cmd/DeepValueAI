@@ -43,12 +43,12 @@ def test_publication_lag_alignment():
     assert np.isnan(feats["credit_growth_yoy_pct"].iloc[1])
     assert feats["credit_growth_yoy_pct"].iloc[10] == 8.0
     assert obs["credit_growth_yoy_pct"].iloc[10] == str(frame.index[8])
-    # 2018-03 관측(100) → lag3 → 2018-06 부터 사용, 최대 2개월 이월 후 다음 분기값(2018-06 관측 → 2018-09)
+    # 2018-03 관측(100) → lag4 → 2018-07 부터 사용, 최대 2개월 이월 후 다음 분기값(2018-06 관측 → 2018-10)
     s = feats["pf_arrears_pct"]
-    assert np.isnan(s.loc[pd.Period("2018-05", "M")])
-    assert s.loc[pd.Period("2018-06", "M")] == 100 and s.loc[pd.Period("2018-08", "M")] == 100
-    assert s.loc[pd.Period("2018-09", "M")] == 101
-    assert obs["pf_arrears_pct"].loc[pd.Period("2018-08", "M")] == "2018-03"
+    assert np.isnan(s.loc[pd.Period("2018-06", "M")])
+    assert s.loc[pd.Period("2018-07", "M")] == 100 and s.loc[pd.Period("2018-09", "M")] == 100
+    assert s.loc[pd.Period("2018-10", "M")] == 101
+    assert obs["pf_arrears_pct"].loc[pd.Period("2018-09", "M")] == "2018-03"
     f0, _ = build_features(frame, "KR", apply_lag=False)
     assert f0["credit_growth_yoy_pct"].iloc[10] == 10.0
 

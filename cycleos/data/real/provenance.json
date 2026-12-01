@@ -1,6 +1,7 @@
 {
-  "built_at_utc": "2026-12-01T01:58:28+00:00",
+  "built_at_utc": "2026-12-01T05:46:36+00:00",
   "ecos_key": "user key",
+  "refresh": true,
   "KR": {
     "kospi_per": {
       "source": "ECOS 901Y014 1110000",
@@ -20,7 +21,7 @@
       "source": "ECOS 721Y001 7020000−5020000",
       "unit": "bp",
       "first": "2000-01",
-      "last": "2026-10",
+      "last": "2026-11",
       "note": ""
     },
     "credit_growth_yoy_pct": {
@@ -55,7 +56,7 @@
       "source": "ECOS 901Y062 P63A(KB 총지수) 전년동월비",
       "unit": "%",
       "first": "2001-01",
-      "last": "2026-10",
+      "last": "2026-11",
       "note": ""
     },
     "corp_loan_delinq_pct": {
@@ -143,5 +144,6 @@
       "source": "Shiller P",
       "note": "월평균 가격 ÷ 10개월 평균 − 1 (200일선 근사)"
     }
-  }
+  },
+  "cache_fallbacks": []
 }

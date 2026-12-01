@@ -114,7 +114,7 @@ def _kr() -> List[Indicator]:
         # --- 신용 스트레스 (9장, 10장 부실채권) ---
         Indicator("pf_arrears_pct", "부동산 PF 연체율", "credit_stress", "high", "%",
                   "금융권 부동산 PF 대출 연체율(분모·범위 변경 이력 기록 필요)", "금융위·금감원 / 한국은행",
-                  freq="Q", lag_months=3, sanity=(0, 100)),
+                  freq="Q", lag_months=4, sanity=(0, 100)),  # 26.6말 수치 26.10.14 보도(1차 출처)
         Indicator("corp_loan_delinq_pct", "기업대출 연체율", "credit_stress", "high", "%",
                   "국내은행 원화 기업대출 연체율(월말)", "금융감독원", lag_months=2, sanity=(0, 50),
                   note="선택 열"),

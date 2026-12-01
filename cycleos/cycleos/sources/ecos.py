@@ -26,6 +26,9 @@ class EcosError(RuntimeError):
     pass
 
 
+WARNINGS: List[str] = []   # 갱신 실패로 캐시를 쓴 요청 기록(provenance 에 남김)
+
+
 def _key() -> str:
     return os.environ.get("ECOS_API_KEY", "").strip() or "sample"
 
@@ -52,6 +55,9 @@ def _get(url_tail: str, refresh: bool = False) -> dict:
             last = exc
             time.sleep(1.5 * (attempt + 1))
     else:
+        if f.exists():                     # 오프라인: 이전 응답으로 진행하되 반드시 기록
+            WARNINGS.append(f"ECOS 갱신 실패({type(last).__name__})→캐시 사용: {url_tail.split('/')[0]} {'/'.join(url_tail.split('/')[5:])}")
+            return json.loads(f.read_text(encoding="utf-8"))
         raise EcosError(f"ECOS 접속 실패: {last}")
     f.write_text(json.dumps({"_request": url_tail, **data}, ensure_ascii=False), encoding="utf-8")
     return data

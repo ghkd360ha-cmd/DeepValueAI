@@ -44,7 +44,7 @@ python cli.py --market KR --csv data/demo_kr_SYNTHETIC.csv --out report.md   # S
 `cycleos/fred.py`는 BAA10Y·NFCI·DRBLACBS·DRTSCILM·INDPRO·UNRATE·FEDFUNDS·CSUSHPINSA·SP500을 키 없이 받아옵니다. CAPE·선행 PER·일드갭·마진부채·AAII는 FRED에 없으므로 CSV로 입력해야 합니다. FRED 값은 수정이 반영된 현재 빈티지라 백테스트용으로는 부적합합니다(ALFRED 필요). 개발 환경에서는 FRED 접속이 차단돼 있어 **실제 접속은 검증하지 못했고**, 고정 샘플로만 테스트했습니다.
 
 ## 7. 실데이터(v0.3)
-`python -m cycleos.sources.build`를 실행하면 `data/real/`에 월별 데이터셋, 가격·현금수익률, 출처(provenance.json)가 생성됩니다.
+`python -m cycleos.sources.build`를 실행하면 항상 원천에서 다시 받고(네트워크 실패 시 이전 캐시로 진행하며 provenance.json의 cache_fallbacks에 기록, `--offline`이면 캐시만 사용) `data/real/`에 월별 데이터셋, 가격·현금수익률, 출처(provenance.json)가 생성됩니다.
 
 | 시장 | 원천 | 확보한 지표 | 미확보(커버리지 감소) |
 |---|---|---|---|
