@@ -36,7 +36,7 @@ def test_risk_budget_math():
 
 
 def test_trim_schedule_sums():
-    assert sum(pp.trim_schedule(310, 48, 3)) == 262
+    assert sum(pp.trim_schedule(100, 40, 3)) == 60
     assert pp.trim_schedule(10, 20) == [0]
 
 

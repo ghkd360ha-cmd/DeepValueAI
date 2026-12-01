@@ -94,8 +94,13 @@ def _normalise_bars(bars: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("가격은 모두 0보다 커야 합니다.")
     if (df["high"] < df["low"]).any():
         raise ValueError("고가가 저가보다 낮은 행이 있습니다.")
-    if ((df["close"] > df["high"] * 1.000001) | (df["close"] < df["low"] * 0.999999)).any():
-        raise ValueError("종가가 해당 행의 저가~고가 범위를 벗어났습니다.")
+    # 수정주가 반올림 오차(0.5% 이내)는 고가·저가를 넓혀 보정하고, 그보다 큰 불일치만 오류로 본다
+    near = (df["close"] <= df["high"] * 1.005) & (df["close"] >= df["low"] * 0.995)
+    if (~near).any():
+        d0 = df.loc[~near, "date"].iloc[0]
+        raise ValueError(f"종가가 해당 행의 저가~고가 범위를 0.5% 넘게 벗어났습니다(예: {pd.Timestamp(d0).date()}). 원자료를 확인하세요.")
+    df["high"] = df[["high", "close"]].max(axis=1)
+    df["low"] = df[["low", "close"]].min(axis=1)
     return df.sort_values("date").reset_index(drop=True)
 
 
@@ -327,3 +332,26 @@ def simulate_gap_down_loss(
         "gap_scenario_loss_estimate": loss,
         "additional_loss_vs_plan": max(0.0, loss - planned),
     }
+
+
+def select_holding_stop(mode: StopMode, atr_stop: float | None = None,
+                        logical_stop: float | None = None) -> float | None:
+    """이미 보유 중인 종목의 손절가 선택. choose_stop과 달리 '손절가 < 매입가'를 요구하지 않는다.
+    수익 중인 종목은 추적 손절가가 평균매입가보다 높은 것이 정상이기 때문이다.
+    손절가가 현재가 이상이면 calculate_holding_risk가 '손절선 하향 돌파'로 표시한다."""
+    if mode == "NO_PRICE_STOP":
+        return None
+    if mode == "ATR":
+        selected = atr_stop
+    elif mode == "LOGICAL":
+        selected = logical_stop
+    elif mode == "CONSERVATIVE":
+        cands = [x for x in (atr_stop, logical_stop) if x is not None]
+        selected = max(cands) if cands else None
+    else:
+        raise ValueError("알 수 없는 손절 모드입니다.")
+    if selected is None:
+        raise ValueError("선택한 손절 모드에 필요한 손절 가격이 없습니다(일봉 부족 또는 무효화 가격 미입력).")
+    if not np.isfinite(selected) or selected <= 0:
+        raise ValueError("손절가는 0보다 큰 숫자여야 합니다.")
+    return float(selected)

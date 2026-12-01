@@ -199,7 +199,8 @@ def _indicators(df: pd.DataFrame, n: int, kind: str = "", re_n: int = 20) -> dic
     }
 
 
-def simulate(bars: pd.DataFrame, rule: Rule, cost: CostModel = CostModel(), start: int | None = None) -> SimResult:
+def simulate(bars: pd.DataFrame, rule: Rule, cost: CostModel = CostModel(), start: int | None = None,
+             min_days: int = 30) -> SimResult:
     """일 단위 이벤트 시뮬레이션. bars는 prepare_bars를 거친 DataFrame."""
     df = bars
     c = df["close"].to_numpy(float)
@@ -209,8 +210,8 @@ def simulate(bars: pd.DataFrame, rule: Rule, cost: CostModel = CostModel(), star
     halt_ = df["halted"].to_numpy(bool) if "halted" in df else np.zeros(len(c), bool)
     T = len(c)
     start = rule.lookback if start is None else start
-    if T - start < 30:
-        raise ValueError("시뮬레이션 구간이 너무 짧습니다(30거래일 미만).")
+    if T - start < min_days:
+        raise ValueError(f"시뮬레이션 구간이 너무 짧습니다({min_days}거래일 미만).")
     ind = _indicators(df, rule.n, rule.kind, rule.re_n)
     band = 0.10
     prev_c = pd.Series(c).shift(1).rolling(rule.re_n).max().to_numpy()   # 직전 re_n일 최고 종가
@@ -227,7 +228,8 @@ def simulate(bars: pd.DataFrame, rule: Rule, cost: CostModel = CostModel(), star
     v_prev = 1.0
 
     for t in range(start, T):
-        cash *= 1 + cash_d
+        if t > start:                 # 시작일에는 이자를 붙이지 않는다(매수 전 하루치 이자가 붙던 결함 수정)
+            cash *= 1 + cash_d
         # 1) 전일 종가 신호의 체결
         if pending is not None and t > start:
             side, q = pending
@@ -745,17 +747,26 @@ def verify_panel(bars_by_symbol: dict[str, pd.DataFrame], cost: CostModel = Cost
 # ---------------------------------------------------------------------------
 def current_plan(bars: pd.DataFrame, family: list[Rule], cost: CostModel = CostModel(),
                  train_years: int = 3, entry_date: str | None = None) -> dict[str, Any]:
-    """규칙군에서 최근 train_years 성과로 고른 설정을 오늘까지 적용한 상태와 내일 행동.
-    entry_date를 주면 그날 매수한 것으로 보고 손절선을 계산한다(실제 매수일 반영)."""
+    """규칙군에서 최근 train_years 성과로 고른 설정을 적용한 현재 상태와 다음 거래일 행동.
+    설정 선택은 전체 이력으로 하고, entry_date가 있으면 그 날 매수한 것으로 보고 손절선을 다시 계산한다."""
     df = prepare_bars(bars)
-    start = max(r.lookback for r in family)
-    if entry_date is not None:
-        pos = int(np.searchsorted(df["date"].to_numpy(), np.datetime64(pd.Timestamp(entry_date))))
-        start = max(start, min(pos, len(df) - 31))
-    sims = {r: simulate(df, r, cost, start) for r in family}
+    look = max(r.lookback for r in family)
+    sims = {r: simulate(df, r, cost, look) for r in family}
     years = sims[family[0]].dates.year
-    rule = best_rule_now(sims, None, years, int(years.max()), train_years, "Sharpe", cost) if len(set(years)) > train_years else family[0]
-    st_ = sims[rule].state
+    rule = (best_rule_now(sims, None, years, int(years.max()), train_years, "Sharpe", cost)
+            if len(set(years)) > train_years else family[0])
+    if entry_date is not None:
+        ed = pd.Timestamp(entry_date)
+        if ed > df["date"].iat[-1]:
+            raise ValueError(f"매수일 {ed.date()}이(가) 시세 마지막 날({df['date'].iat[-1].date()})보다 뒤입니다.")
+        if ed < df["date"].iat[0]:
+            raise ValueError(f"매수일 {ed.date()}이(가) 시세 시작일({df['date'].iat[0].date()})보다 앞입니다.")
+        pos = int(np.searchsorted(df["date"].to_numpy(), np.datetime64(ed)))
+        if pos < rule.lookback:
+            raise ValueError(f"매수일 이전 지표 준비 기간({rule.lookback}거래일)이 부족합니다.")
+        st_ = simulate(df, rule, cost, pos, min_days=1).state
+    else:
+        st_ = sims[rule].state
     act = st_["next_action"]
     idle = ("보유 유지" if st_["exposure"] > 0.01 else
             "규칙상 미보유(현금) — 실제로 보유 중이면 규칙 기준 매도 대상, 재진입 조건 대기")
@@ -764,6 +775,7 @@ def current_plan(bars: pd.DataFrame, family: list[Rule], cost: CostModel = CostM
               f"{act[1]:.0%} 부분 매도" if act[0] == "SELL" else
               "매수(재진입)" if act[0] == "BUY" else f"비중을 {act[1]:.0%}로 조정")
     return {"규칙": rule.label, "기준일": st_["date"], "종가": st_["close"], "현재 비중": st_["exposure"],
+            "시작 기준": f"실제 매수일 {entry_date}" if entry_date else "가상 시작(매수일 미입력 → 실제 보유와 다를 수 있음)",
             "손절선": st_["stop"], "익절가": st_["take_profit_price"], "내일 행동": action}
 
 

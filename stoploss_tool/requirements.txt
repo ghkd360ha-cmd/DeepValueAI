@@ -1,4 +1,5 @@
 requests>=2.31,<3.0
+tzdata>=2024.1   # 윈도우 시간대 DB(한국 시간 판정용)
 streamlit>=1.40,<2.0
 pandas>=2.0,<4.0
 numpy>=1.24,<3.0

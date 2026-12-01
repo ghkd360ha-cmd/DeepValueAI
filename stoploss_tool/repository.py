@@ -46,22 +46,44 @@ def init_db(db_path: Path | str = DB_PATH) -> None:
         CREATE INDEX IF NOT EXISTS idx_daily_bars_symbol_date ON daily_bars(symbol, date);
         """)
         cols = {r[1] for r in con.execute("PRAGMA table_info(daily_bars)").fetchall()}
+        hcols = {r[1] for r in con.execute("PRAGMA table_info(holdings)").fetchall()}
+        if "price_date" not in hcols:       # 현재가가 언제 기준인지(엑셀 추정치인지 시세 갱신값인지) 기록
+            con.execute("ALTER TABLE holdings ADD COLUMN price_date TEXT")
         for col in ("open", "volume"):      # v0.4 이전 DB 자동 이전: 시가·거래량 열 추가(없으면 NULL)
             if col not in cols:
                 con.execute(f"ALTER TABLE daily_bars ADD COLUMN {col} REAL")
 
 
-def upsert_holding(data: dict[str, Any], db_path: Path | str = DB_PATH) -> None:
-    with connect(db_path) as con:
-        con.execute("""
-        INSERT INTO holdings(account,symbol,name,quantity,average_cost,current_price,logical_stop,stop_mode,fair_value,note,updated_at)
-        VALUES(:account,:symbol,:name,:quantity,:average_cost,:current_price,:logical_stop,:stop_mode,:fair_value,:note,CURRENT_TIMESTAMP)
+_UPSERT_SQL = """
+        INSERT INTO holdings(account,symbol,name,quantity,average_cost,current_price,logical_stop,stop_mode,fair_value,note,price_date,updated_at)
+        VALUES(:account,:symbol,:name,:quantity,:average_cost,:current_price,:logical_stop,:stop_mode,:fair_value,:note,:price_date,CURRENT_TIMESTAMP)
         ON CONFLICT(account,symbol) DO UPDATE SET
           name=excluded.name, quantity=excluded.quantity, average_cost=excluded.average_cost,
           current_price=excluded.current_price, logical_stop=excluded.logical_stop,
           stop_mode=excluded.stop_mode, fair_value=excluded.fair_value,
-          note=excluded.note, updated_at=CURRENT_TIMESTAMP
-        """, data)
+          note=excluded.note, price_date=excluded.price_date, updated_at=CURRENT_TIMESTAMP
+        """
+
+
+def upsert_holding(data: dict[str, Any], db_path: Path | str = DB_PATH) -> None:
+    with connect(db_path) as con:
+        con.execute(_UPSERT_SQL, {"price_date": None, **data})
+
+
+def upsert_holdings_atomic(rows: list[dict[str, Any]], db_path: Path | str = DB_PATH) -> int:
+    """여러 행을 한 트랜잭션으로 저장: 중간에 한 행이라도 실패하면 아무것도 저장하지 않는다."""
+    con = connect(db_path)
+    try:
+        with con:
+            # 예전 버전이 종목명을 식별자로 저장한 행(같은 계좌·같은 이름)을 코드 행으로 대체 → 이중 계산 방지
+            for r in rows:
+                if r["symbol"] != r["name"]:
+                    con.execute("DELETE FROM holdings WHERE account=? AND symbol=? AND name=?",
+                                (r["account"], r["name"], r["name"]))
+            con.executemany(_UPSERT_SQL, [{"price_date": None, **r} for r in rows])
+    finally:
+        con.close()
+    return len(rows)
 
 
 def list_holdings(db_path: Path | str = DB_PATH) -> list[dict[str, Any]]:
@@ -120,3 +142,31 @@ def list_symbols_with_bars(db_path: Path | str = DB_PATH) -> list[str]:
     with connect(db_path) as con:
         rows = con.execute("SELECT DISTINCT symbol FROM daily_bars ORDER BY symbol").fetchall()
     return [r[0] for r in rows]
+
+
+def change_holding_symbol(account: str, old_symbol: str, new_symbol: str, db_path: Path | str = DB_PATH) -> None:
+    """종목명으로 저장된 식별자를 종목코드로 바꾼다. 같은 계좌에 새 코드가 이미 있으면 수량을 합치지 않고 오류."""
+    new_symbol = new_symbol.strip().upper()
+    with connect(db_path) as con:
+        dup = con.execute("SELECT 1 FROM holdings WHERE account=? AND symbol=?", (account, new_symbol)).fetchone()
+        if dup and new_symbol != old_symbol:
+            raise ValueError(f"{account}에 {new_symbol}이(가) 이미 있습니다. 중복 행을 먼저 정리하세요.")
+        con.execute("UPDATE holdings SET symbol=?, updated_at=CURRENT_TIMESTAMP WHERE account=? AND symbol=?",
+                    (new_symbol, account, old_symbol))
+
+
+def refresh_holding_prices(db_path: Path | str = DB_PATH) -> int:
+    """보유종목 현재가를 저장된 일봉의 마지막 종가로 맞춘다(탭마다 다른 가격을 쓰는 불일치 방지)."""
+    with connect(db_path) as con:
+        rows = con.execute("""
+            SELECT h.id, b.close, b.date FROM holdings h
+            JOIN daily_bars b ON b.symbol = h.symbol
+            WHERE b.date = (SELECT MAX(date) FROM daily_bars WHERE symbol = h.symbol)""").fetchall()
+        con.executemany("UPDATE holdings SET current_price=?, price_date=? WHERE id=?",
+                        [(r["close"], r["date"], r["id"]) for r in rows])
+    return len(rows)
+
+
+def delete_holding(account: str, symbol: str, db_path: Path | str = DB_PATH) -> None:
+    with connect(db_path) as con:
+        con.execute("DELETE FROM holdings WHERE account=? AND symbol=?", (account, symbol))

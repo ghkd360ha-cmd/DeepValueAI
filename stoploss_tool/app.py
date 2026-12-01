@@ -11,7 +11,10 @@ from risk_engine import (
     RiskSettings, analyse_bars, choose_stop, calculate_position_size,
     calculate_holding_risk, trailing_stop, simulate_gap_down_loss,
 )
+import importer
+from risk_engine import select_holding_stop
 from repository import (
+    change_holding_symbol, refresh_holding_prices, upsert_holdings_atomic,
     init_db, upsert_holding, list_holdings, upsert_bars, get_bars,
     list_symbols_with_bars,
 )
@@ -24,7 +27,17 @@ st.caption("개인 투자 의사결정 보조 도구 · 주문 실행 기능 없
 
 with st.sidebar:
     st.header("위험관리 설정")
-    account_equity = st.number_input("계좌 총자산 (원)", min_value=1, value=100_000_000, step=1_000_000)
+    cash_balance = st.number_input("현금 (원)", min_value=0, value=0, step=1_000_000,
+                                   help="총자산 = 보유종목 평가액(최신 종가) + 현금. 모든 탭이 이 값을 씁니다.")
+    _h_all = list_holdings()
+    _stock_value = float(sum(h["quantity"] * h["current_price"] for h in _h_all))
+    account_equity = _stock_value + cash_balance
+    if account_equity <= 0:
+        account_equity = st.number_input("보유종목이 없을 때 사용할 총자산 (원)", min_value=1, value=100_000_000, step=1_000_000)
+    st.metric("총자산(자동)", f"{account_equity:,.0f}원")
+    _dates = sorted({h.get("price_date") or "수동/엑셀값" for h in _h_all})
+    if _h_all:
+        st.caption("현재가 기준: " + ", ".join(_dates[:3]) + (" …" if len(_dates) > 3 else ""))
     risk_pct = st.slider("종목별 위험예산 (% of account)", 0.1, 3.0, 1.0, 0.1) / 100
     st.divider()
     low_max = st.number_input("저변동 상한", min_value=0.01, max_value=1.0, value=0.30, step=0.01, format="%.2f")
@@ -67,7 +80,42 @@ with tabs[0]:
         codes = sorted({h["symbol"] for h in hold})
         bad_codes = [c for c in codes if not (len(c) == 6 and c.isdigit())]
         if bad_codes:
-            st.warning("종목코드가 아닌 식별자(자동 갱신 불가): " + ", ".join(bad_codes))
+            st.warning(f"종목코드가 아닌 식별자 {len(bad_codes)}개 — 이 종목들은 시세·변동성·손절가를 계산할 수 없어 "
+                       "'판단 불가'로 표시됩니다: " + ", ".join(bad_codes))
+            if st.button("0) 종목코드 자동 찾기 (KRX 종목 목록)"):
+                try:
+                    found = data_feed.resolve_codes(bad_codes)
+                    changed, review = 0, []
+                    for h in hold:
+                        hit = found.get(h["symbol"])
+                        if hit and hit["code"]:
+                            change_holding_symbol(h["account"], h["symbol"], hit["code"])
+                            changed += 1
+                            if hit["how"] != "정확":
+                                review.append(f"{h['symbol']}→{hit['code']} {hit['matched']} ({hit['how']})")
+                    left = {n: v for n, v in found.items() if not v["code"]}
+                    st.success(f"{changed}개 행에 종목코드를 채웠습니다. 이제 '1) 시세 갱신'을 누르세요.")
+                    if review:
+                        st.info("이름이 정확히 같지 않은 매칭(확인하세요): " + "; ".join(review))
+                    if left:
+                        st.warning("못 찾은 종목(아래 칸에 직접 입력): " + "; ".join(
+                            f"{n} 후보: {', '.join(v['candidates']) or '없음'}" for n, v in left.items()))
+                except Exception as exc:
+                    st.error(f"KRX 접속 실패: {exc}. 아래 칸에 직접 입력하세요.")
+            manual = st.text_area("직접 입력: 한 줄에 '현재 식별자,종목코드'  예) 삼성SDS,018260", "")
+            if manual.strip() and st.button("직접 입력한 코드 적용"):
+                pairs = [ln.split(",", 1) for ln in manual.splitlines() if "," in ln]
+                n_ok = 0
+                for old, new in pairs:
+                    old, new = old.strip(), new.strip().zfill(6)
+                    if not (len(new) == 6 and new.isdigit()):
+                        st.error(f"{old}: '{new}'은(는) 6자리 숫자가 아닙니다.")
+                        continue
+                    for h in hold:
+                        if h["symbol"] == old:
+                            change_holding_symbol(h["account"], old, new)
+                            n_ok += 1
+                st.success(f"{n_ok}개 행 변경")
         if st.button("1) 시세 갱신 (네이버 일봉, 약 12년)"):
             bar = st.progress(0.0)
             got, err = data_feed.fetch_many([c for c in codes if c not in bad_codes] + ["KOSPI"],
@@ -77,11 +125,14 @@ with tabs[0]:
                     upsert_bars(df.assign(symbol=c))
                 except ValueError as exc:
                     err[c] = str(exc)
-            st.success(f"{len(got)}개 갱신" + (f", 실패 {len(err)}개: {err}" if err else ""))
+            n_px = refresh_holding_prices()
+            st.success(f"{len(got)}개 시세 갱신, 보유종목 현재가 {n_px}행 최신 종가로 반영"
+                       + (f", 실패 {len(err)}개: {err}" if err else ""))
 
         st.markdown("#### 2) 위험 점검·비중 계획")
         c1, c2, c3, c4 = st.columns(4)
-        cash_now = c1.number_input("현금(원)", min_value=0.0, value=0.0, step=1_000_000.0)
+        cash_now = float(cash_balance)
+        c1.metric("현금(사이드바)", f"{cash_now:,.0f}원")
         pol = pp.PlanPolicy(
             max_weight=c2.number_input("종목당 최대 비중(%)", 1.0, 100.0, 20.0, 1.0) / 100,
             risk_per_stop=c3.number_input("손절 시 종목당 손실 한도(%)", 0.1, 10.0, 1.0, 0.1) / 100,
@@ -89,19 +140,21 @@ with tabs[0]:
         )
         hdf = pd.DataFrame([{"symbol": h["symbol"], "name": h["name"], "qty": h["quantity"],
                              "price": h["current_price"], "stop": h["logical_stop"]} for h in hold])
-        hdf = hdf.groupby(["symbol", "name"], as_index=False).agg(qty=("qty", "sum"), price=("price", "last"), stop=("stop", "max"))
         bars_map = {}
-        for sym in hdf["symbol"]:
+        for sym in hdf["symbol"].unique():
             b = get_bars(sym)
             if len(b):
-                bars_map[sym] = b
-                hdf.loc[hdf["symbol"] == sym, "price"] = float(b["close"].iloc[-1])   # 최신 종가로 평가
+                bars_map[sym] = b           # plan()이 마지막 종가로 평가하고 계좌 간 같은 종목을 합산한다
         try:
-            table, summ = pp.plan(hdf, bars_map, cash_now, pol)
+            table, summ = pp.plan(hdf, bars_map, cash_now, pol, as_of=data_feed.kst_now().date().isoformat())
+            if summ["판단 불가 종목 수"]:
+                st.error(f"판단 불가 {summ['판단 불가 종목 수']}개: 시세가 없거나 오래됐습니다. 이 종목들의 위험은 아래 합계에 빠져 있습니다. "
+                         "위의 0)·1) 단계를 먼저 하세요.")
             k = st.columns(4)
             k[0].metric("총자산", f"{summ['총자산']:,.0f}원")
             k[1].metric("최대 비중", f"{summ['최대 비중']:.1%}")
-            k[2].metric("손절 시 합산 손실", f"{summ['손절 시 합산 손실']:.1%}")
+            k[2].metric("손절 시 합산 손실", f"{summ['손절 시 합산 손실']:.1%}",
+                        help=f"손절가가 계산된 종목(평가액 비중 {summ['손절 손실 산출 종목 비중']:.0%})만 합산")
             k[3].metric("축소 필요 종목", f"{summ['축소 필요 종목 수']}개")
             pct_cols = ["비중", "연변동성", "1년 하위5% 하락률", "손절까지 하락률", "손절 시 손실(총자산 대비)",
                         "하위5% 시나리오 손실(총자산 대비)", "조정 후 비중"]
@@ -152,20 +205,26 @@ with tabs[1]:
     excel_file = st.file_uploader("수정된 손절·익절 엑셀 업로드 (.xlsx)", type=["xlsx"], key="portfolio_xlsx")
     if excel_file is not None and st.button("엑셀의 포트폴리오 시트 가져오기"):
         try:
-            df = pd.read_excel(excel_file, sheet_name="포트폴리오", header=4)
-            imported = 0
-            for _, row in df.iterrows():
-                if pd.isna(row.get("종목명")) or pd.isna(row.get("보유수량")):
-                    continue
-                symbol_value = str(row.get("종목코드", row.get("종목명"))).strip()
-                upsert_holding({
-                    "account": str(row.get("계좌", "기본계좌")), "symbol": symbol_value,
-                    "name": str(row.get("종목명")), "quantity": int(row.get("보유수량", 0)),
-                    "average_cost": float(row.get("평균매입가", 0)), "current_price": float(row.get("현재가", 0)),
-                    "logical_stop": None, "stop_mode": "ATR", "fair_value": None, "note": "엑셀 가져오기",
-                })
-                imported += 1
-            st.success(f"{imported}개 종목을 가져왔습니다. 티커/종목코드는 별도로 확인하세요.")
+            sheet = importer.read_portfolio_sheet(excel_file)
+            names = [str(n).strip() for n in sheet["종목명"].dropna().unique() if not str(n).startswith("(예시)")]
+            try:
+                code_map = data_feed.resolve_codes(names)
+            except Exception as exc:          # KRX 접속 실패: 종목명 그대로 저장하고 나중에 '오늘의 점검'에서 다시 찾기
+                code_map = {}
+                st.warning(f"종목코드 자동 찾기 실패({exc}). 종목명으로 저장합니다. '① 오늘의 점검'에서 다시 시도하세요.")
+            rows, problems = importer.to_holding_rows(sheet, code_map)
+            if problems:
+                st.error("아래 문제 때문에 아무것도 저장하지 않았습니다(부분 저장 방지):\n- " + "\n- ".join(problems))
+            else:
+                upsert_holdings_atomic(rows)
+                unresolved = [r["name"] for r in rows if not (len(r["symbol"]) == 6 and r["symbol"].isdigit())]
+                st.success(f"{len(rows)}개 행을 저장했습니다. 종목코드 확인 {len(rows) - len(unresolved)}개, 미확인 {len(unresolved)}개.")
+                if unresolved:
+                    st.warning("종목코드 미확인(직접 입력 필요): " + ", ".join(unresolved))
+                fuzzy = {n: v for n, v in code_map.items() if v.get("how") in ("별칭", "부분(유일)")}
+                if fuzzy:
+                    st.info("이름이 정확히 같지 않아 확인이 필요한 매칭: " +
+                            ", ".join(f"{n}→{v['code']} {v['matched']}" for n, v in fuzzy.items()))
         except Exception as exc:
             st.error(f"가져오기 실패: {exc}")
 
@@ -182,7 +241,7 @@ with tabs[1]:
                 atr_stop = ind.atr_stop if ind else None
                 mult = ind.atr_multiple if ind else None
                 vol = ind.volatility_annual if ind else None
-                selected_stop = choose_stop(h["stop_mode"], h["average_cost"], atr_stop, h["logical_stop"])
+                selected_stop = select_holding_stop(h["stop_mode"], atr_stop, h["logical_stop"])
                 risk = calculate_holding_risk(
                     quantity=h["quantity"], current_price=h["current_price"], average_cost=h["average_cost"],
                     stop_price=selected_stop, account_equity=account_equity, risk_pct=risk_pct, settings=settings,
@@ -193,7 +252,8 @@ with tabs[1]:
                     status = ind.status
                 results.append({
                     "종목": h["name"], "티커": h["symbol"], "수량": h["quantity"],
-                    "현재가": h["current_price"], "연환산 변동성": vol, "구간": bucket,
+                    "현재가": h["current_price"], "현재가 기준일": h.get("price_date") or "수동/엑셀값",
+                    "60일 변동성(분류용)": vol, "구간": bucket,
                     "ATR": ind.atr if ind else None, "ATR 손절가": atr_stop,
                     "적용 손절가": stop_text, "잔여위험(원)": risk.get("remaining_risk_value"),
                     "최대 허용수량": risk.get("max_quantity_at_current_risk"),
@@ -225,7 +285,8 @@ with tabs[2]:
                 })
             raw = raw.rename(columns={"티커":"symbol", "종목코드":"symbol", "날짜":"date", "고가":"high", "저가":"low", "종가":"close"})
             count = upsert_bars(raw)
-            st.success(f"{count}개 일봉 행을 저장/갱신했습니다.")
+            n_px = refresh_holding_prices()
+            st.success(f"{count}개 일봉 행을 저장/갱신했습니다. 보유종목 현재가 {n_px}행을 최신 종가로 맞췄습니다.")
         except Exception as exc:
             st.error(f"일봉 저장 실패: {exc}")
 
@@ -434,6 +495,8 @@ with tabs[6]:
                     if not fam:
                         raise ValueError("이 규칙군은 mkt(지수) 열이 필요합니다.")
                     plan = bt.current_plan(df, fam, train_years=3, entry_date=entries.get(sym))
+                    if not entries.get(sym):
+                        plan["내일 행동"] += " ※매수일 미입력: 가상 시작 기준"
                     out.append({"종목": sym, **plan})
                 except ValueError as exc:
                     out.append({"종목": sym, "내일 행동": f"계산 불가: {exc}"})
