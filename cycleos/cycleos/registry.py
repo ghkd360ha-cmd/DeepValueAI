@@ -106,7 +106,7 @@ def _kr() -> List[Indicator]:
                   note="선택 열"),
         # --- 추세 ---
         Indicator("kospi_vs_200dma_pct", "KOSPI 200일선 괴리율", "trend", "high", "%",
-                  "월말 KOSPI ÷ 200거래일 이동평균 − 1 (실데이터: 10개월 이동평균 근사)", "KRX / ECOS 901Y014", sanity=(-80, 200)),
+                  "월말 KOSPI ÷ 200거래일 이동평균 − 1 (ECOS 본인 키: 일별 정확값 / sample 키: 10개월 근사)", "KRX / ECOS 901Y014", sanity=(-80, 200)),
         # --- 부동산 (11장) ---
         Indicator("realestate_price_yoy_pct", "주택가격 상승률", "real_estate", "high", "%",
                   "전국(또는 수도권) 주택매매가격지수 전년동월비", "한국부동산원", lag_months=1,

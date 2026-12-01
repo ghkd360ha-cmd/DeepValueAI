@@ -75,9 +75,16 @@ def build_kr() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
     tv = (turnover / turnover.shift(1).rolling(12, min_periods=12).mean() * 100).dropna()
     tv.attrs.update(source="ECOS 901Y014 1060200", unit="%")
     put("turnover_vs_12m_pct", tv, "당월 일평균 거래대금 ÷ 직전 12개월 평균")
-    ma = (close / close.rolling(10, min_periods=10).mean() - 1) * 100
-    ma = ma.dropna(); ma.attrs.update(source="ECOS 901Y014 1070000", unit="%")
-    put("kospi_vs_200dma_pct", ma, "월말 종가 ÷ 10개월 이동평균 − 1 (200거래일선 근사)")
+    if ecos._key() != "sample":   # 본인 키: 일별 KOSPI로 정확한 200거래일 이동평균
+        daily = ecos.series("802Y001", "D", "19990101", END + "31" if len(END) == 6 else END, "0001000")
+        ratio = (daily / daily.rolling(200, min_periods=200).mean() - 1) * 100
+        ma = ratio.dropna().groupby(ratio.dropna().index.to_period("M")).last()
+        ma.attrs.update(source="ECOS 802Y001 0001000(일별) 200거래일 이동평균", unit="%")
+        put("kospi_vs_200dma_pct", ma, "월 마지막 거래일 종가 ÷ 200거래일 이동평균 − 1 (정확값)")
+    else:                         # sample 키: 일별 수집이 수백 회 호출이라 10개월 근사
+        ma = (close / close.rolling(10, min_periods=10).mean() - 1) * 100
+        ma = ma.dropna(); ma.attrs.update(source="ECOS 901Y014 1070000", unit="%")
+        put("kospi_vs_200dma_pct", ma, "월말 종가 ÷ 10개월 이동평균 − 1 (200거래일선 근사, sample 키)")
     hp = yoy(house).dropna(); hp.attrs.update(source="ECOS 901Y062 P63A(KB 총지수) 전년동월비", unit="%")
     put("realestate_price_yoy_pct", hp)
     put("corp_loan_delinq_pct", delinq)
@@ -89,6 +96,7 @@ def build_kr() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
 
     df = pd.DataFrame(cols).sort_index()
     df = df[df.index >= pd.Period("2000-01", "M")]
+    df = df[df.index <= per.index.max()]   # 기준월 = 핵심 월간표(PER·종가)의 마지막 공개 월(일별 지표가 앞서가도 맞춤)
     df.insert(0, "date", df.index.astype(str))
     price = pd.DataFrame({"date": close.index.astype(str), "index_level": close.values})
     price["dividend_yield_pct"] = divy.reindex(close.index).values
