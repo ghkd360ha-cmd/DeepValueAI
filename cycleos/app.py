@@ -22,11 +22,19 @@ from cycleos.fred import FredUnavailable, build_us_frame, combine
 from cycleos.regime import classify, counter_evidence, cycle_warnings, persistence, regime_history
 from cycleos.registry import DEFAULT_HEAT_WEIGHTS, HEAT_PILLARS, MARKET_LABELS, PILLAR_LABELS
 from cycleos.report import DISCLAIMER, build_report
+from cycleos import calculators as calc
+from cycleos import journal as jr
+from cycleos import poor_mans_guide as pmg
+from cycleos.casebook import agreement_summary, compare_calls
+from cycleos.causal import chain_links, links_frame, summarize
+from cycleos.fragility import PAPER, compute_rzone, rzone_outcomes
+from cycleos.library import fact_checks_frame, memos_for_chapter, memos_frame, papers_frame
 
 DEMO = {"KR": ROOT / "data" / "demo_kr_SYNTHETIC.csv", "US": ROOT / "data" / "demo_us_SYNTHETIC.csv"}
 REAL = {"KR": ROOT / "data" / "real" / "kr_monthly.csv", "US": ROOT / "data" / "real" / "us_monthly.csv"}
 PRICE = {"KR": ROOT / "data" / "real" / "kr_price.csv", "US": ROOT / "data" / "real" / "us_price.csv"}
 REAL_LABEL = "실데이터(ECOS·FRED·Shiller)"
+JOURNAL = ROOT / "data" / "journal.csv"
 
 st.set_page_config(page_title="CycleOS KR·US", page_icon="🧭", layout="wide")
 st.title("CycleOS KR·US | 마켓 사이클 위치 진단")
@@ -98,6 +106,7 @@ with st.sidebar:
 
 # ---------------- 데이터 적재·채점 ----------------
 results, reports, qualities, synthetic, provenance = {}, {}, {}, {}, {}
+prices, rzones = {}, {}
 for m, (src, up, use_fred) in sources.items():
     try:
         if src == "CSV 업로드":
@@ -125,18 +134,29 @@ for m, (src, up, use_fred) in sources.items():
         continue
     results[m], reports[m] = res, rep
     qualities[m] = assess_quality(res, rep)
+    price_df = pd.read_csv(PRICE[m]) if (src == REAL_LABEL and PRICE[m].exists()) else None
+    prices[m] = price_df
+    rzones[m] = compute_rzone(res, price_df) if price_df is not None else None
 
 if not results:
     st.stop()
 if any(synthetic.get(m) for m in results):
     st.info("데모는 프로그램 동작 확인용 **합성(가상) 데이터**입니다. 실제 한국·미국 시장 수치가 아니며 투자 판단에 쓰면 안 됩니다.")
 
-tabs = st.tabs(["🧭 진단", "🌏 한·미 비교", "🌡 온도 체크리스트", "📖 책 18장", "🧪 데이터 품질", "📈 백테스트", "📝 보고서"])
+TAB_NAMES = ["🧭 진단", "🔗 인과 사슬·R-zone", "🌏 한·미 비교", "🌡 온도 체크리스트", "🧮 계산기", "📒 판단 기록장",
+             "📖 책 18장", "📚 원문·논문", "🧪 데이터 품질", "📈 백테스트", "📝 보고서"]
+tabs = st.tabs(TAB_NAMES)
+T = dict(zip(["diag", "chain", "cmp", "check", "calc", "journal", "book", "lib", "quality", "bt", "report"], tabs))
 used_real = [m for m in results if sources[m][0] == REAL_LABEL]
 if used_real:
     prov_file = ROOT / "data" / "real" / "provenance.json"
     built = __import__("json").loads(prov_file.read_text(encoding="utf-8")).get("built_at_utc", "?") if prov_file.exists() else "?"
     st.caption(f"실데이터 수집 시각(UTC): {built} · 갱신: `python -m cycleos.sources.build` · ECOS·FRED·Shiller 현재 빈티지(사후 수정 포함)")
+
+
+def _md(text: str) -> str:
+    """'①~⑥ … ⑦~⑧'처럼 물결표가 두 번 나오면 마크다운 취소선이 되므로 이스케이프."""
+    return str(text).replace("~", "\\~")
 
 
 def _fmt(v, nd=0):
@@ -166,7 +186,7 @@ def coordinate_chart(res, lo, hi, n=36):
 
 
 # ---------------- 탭 1: 진단 ----------------
-with tabs[0]:
+with T["diag"]:
     for m, res in results.items():
         lt = res.latest()
         reg = classify(lt["market_heat"], lt["credit_stress"], lo, hi)
@@ -184,6 +204,15 @@ with tabs[0]:
         st.caption("무효화 조건: " + reg.invalidation + " · 근거 장: " + ", ".join(f"{x}장" for x in reg.chapters))
         for wmsg in cycle_warnings(lt["market_heat"], lt["credit_stress"], lt["momentum"], lo, hi):
             st.warning(wmsg)
+        rz = rzones.get(m)
+        if rz is not None:
+            rl = rz.latest()
+            if rl["any"]:
+                st.error(f"R-zone(신용+가격 동반 과열) 진입 중 — {rl['current_streak_start']}부터. 9·12장 '취약성 누적' 고리가 켜져 있습니다(인과 사슬 탭).")
+            elif rl["any"] is not None:
+                st.caption(f"R-zone(신용+가격 동반 과열): 해당 없음 · 최근 36개월 중 {rl['months_in_rzone_last36']}개월 · 방식: "
+                           + ("Greenwood 외(2022) 논문 임계값" if rz.method == "paper" else "자기 과거 분포 변형"))
+        st.caption(_md("인과 사슬: " + summarize(chain_links(res, rz))))
         if not q.usable:
             st.error("데이터 신뢰도 C/D — 포지션 조정 근거로 사용하지 마세요. 사유: " + "; ".join(q.reasons))
         elif q.reasons:
@@ -225,7 +254,7 @@ with tabs[0]:
     st.warning(DISCLAIMER)
 
 # ---------------- 탭 2: 비교 ----------------
-with tabs[1]:
+with T["cmp"]:
     if len(results) < 2:
         st.info("사이드바에서 '한국+미국 비교'를 선택하고 두 시장 데이터를 모두 준비하세요.")
     else:
@@ -251,21 +280,44 @@ with tabs[1]:
         st.plotly_chart(fig, key="cmp")
 
 # ---------------- 탭 3: 체크리스트 ----------------
-with tabs[2]:
-    st.markdown("13장 '시장 온도' 방식에서 착안한 **정성 점검**입니다. 각 항목에서 지금 관찰되는 쪽을 고르세요(문항은 자체 작성, 책 목록의 복제 아님).")
-    opts = ["미응답", "1", "2", "3", "4", "5"]
-    answers = {}
-    for it in TEMPERATURE_ITEMS:
-        a, b, cc = st.columns([2.2, 3, 2.2])
-        a.markdown(f"**{it.topic}** ({it.chapter}장)<br><span style='font-size:0.85em'>1 = {it.cold}</span>", unsafe_allow_html=True)
-        v = b.select_slider(it.topic, options=opts, value="미응답", key=f"t_{it.key}", label_visibility="collapsed")
-        cc.markdown(f"<span style='font-size:0.85em'>5 = {it.hot}</span>", unsafe_allow_html=True)
-        answers[it.key] = None if v == "미응답" else int(v)
-    qt = temperature(answers)
-    st.metric("정성 시장 온도", "응답 60% 이상 필요" if qt is None else f"{qt:.0f}/100")
-    st.session_state["qual_temp"] = qt
+with T["check"]:
+    st.markdown("#### 가난한 자의 시장평가 지침 (The Poor Man's Guide to Market Assessment)")
+    st.caption(f"출처: {pmg.SOURCE} · [원문 PDF]({pmg.SOURCE_URL}) · 영문 항목은 원문 그대로, 한국어는 번역. "
+               "원문 지시: 각 쌍에서 오늘을 더 잘 설명하는 쪽에 체크하고, 대부분이 왼쪽이면 '지갑을 꽉 쥐어라'.")
+    ref_m = next(iter(results))
+    sugg = pmg.data_suggestions(results[ref_m], hi=hi, lo=100 - hi)
+    st.caption(f"오른쪽 '데이터 참고'는 {MARKET_LABELS[ref_m]} 정량 지표가 가리키는 쪽입니다(정답이 아님, 판단은 직접).")
+    pm_answers = {}
+    for row in pmg.ROWS:
+        a, b, c = st.columns([2.2, 3.6, 2.2])
+        a.markdown(f"**{row.category_ko}** <span style='font-size:0.8em'>({row.category_en} · {row.chapter}장)</span>", unsafe_allow_html=True)
+        choice = b.radio(row.key, [f"← {row.left_ko} ({row.left_en})", "모름", f"{row.right_ko} ({row.right_en}) →"],
+                         index=1, horizontal=True, key=f"pmg_{row.key}", label_visibility="collapsed")
+        pm_answers[row.key] = "L" if choice.startswith("←") else "R" if choice.endswith("→") else None
+        sg = sugg.get(row.key)
+        if sg:
+            side = {"L": "← 왼쪽", "R": "오른쪽 →", None: "중간/불명"}[sg["side"]]
+            c.caption(f"데이터 참고: {side} ({sg['basis']})")
+    res_pm = pmg.score(pm_answers)
+    st.metric("왼쪽(과열 쪽) 비율", "응답 12개 이상 필요" if res_pm["left_pct"] is None else f"{res_pm['left_pct']:.0f}%",
+              help="점수화와 2/3·1/3 구분은 개발자가 붙인 요약 장치입니다. 원문은 점수를 매기지 않습니다.")
+    st.write(res_pm["reading"])
+    st.session_state["qual_temp"] = res_pm["left_pct"]
     for m, res in results.items():
-        st.write(f"{MARKET_LABELS[m]}: " + compare_with_quant(qt, res.latest()["market_heat"]))
+        st.write(f"{MARKET_LABELS[m]}: " + compare_with_quant(res_pm["left_pct"], res.latest()["market_heat"]))
+    with st.expander("원문 표의 결론부(올바른 자질·저지를 수 있는 실수)"):
+        st.dataframe(pd.DataFrame(pmg.IMPLICATIONS, columns=["구분", "왼쪽이 많을 때(영문)", "오른쪽이 많을 때(영문)", "왼쪽(한국어)", "오른쪽(한국어)"]), hide_index=True)
+    with st.expander("한국 시장 보완 문항(자체 작성 12문항, 1~5점)"):
+        opts = ["미응답", "1", "2", "3", "4", "5"]
+        answers = {}
+        for it in TEMPERATURE_ITEMS:
+            a, b, cc = st.columns([2.2, 3, 2.2])
+            a.markdown(f"**{it.topic}** ({it.chapter}장)<br><span style='font-size:0.85em'>1 = {it.cold}</span>", unsafe_allow_html=True)
+            v = b.select_slider(it.topic, options=opts, value="미응답", key=f"t_{it.key}", label_visibility="collapsed")
+            cc.markdown(f"<span style='font-size:0.85em'>5 = {it.hot}</span>", unsafe_allow_html=True)
+            answers[it.key] = None if v == "미응답" else int(v)
+        qt = temperature(answers)
+        st.metric("보완 문항 온도", "응답 60% 이상 필요" if qt is None else f"{qt:.0f}/100")
     st.divider()
     st.markdown("**16장 '성공의 사이클' 자가진단**")
     flags = {k: st.checkbox(txt, key=f"s_{k}") for k, txt in SUCCESS_ITEMS}
@@ -273,7 +325,7 @@ with tabs[2]:
     st.write(f"해당 {n}/{len(SUCCESS_ITEMS)} — {msg}")
 
 # ---------------- 탭 4: 책 ----------------
-with tabs[3]:
+with T["book"]:
     st.markdown(f"### 『{BOOK['title_ko']}』 — {BOOK['title_en']} ({BOOK['author']}, {BOOK['year']})")
     st.info(SUMMARY_DISCLAIMER)
     st.markdown("**핵심 원칙(요약)**")
@@ -293,6 +345,14 @@ with tabs[3]:
             st.markdown(f"**숨은 전제·한계(해석)** — {ch.limits}")
             st.markdown(f"**프로그램 반영** — {ch.program}")
             st.markdown(f"**점검 질문** — {ch.question}")
+            rel = memos_for_chapter(ch.no)
+            if rel:
+                st.markdown("**같은 주제의 오크트리 메모(무료 1차 출처)**")
+                for mm in rel:
+                    line = f"- [{mm.title}]({mm.url}) ({mm.date})" + (f" · [공식 한국어 번역]({mm.kr_url})" if mm.kr_url else "") + f" — {mm.gist}"
+                    st.markdown(line)
+                    if mm.quote:
+                        st.markdown(f"  > {mm.quote}  \n  > — Howard Marks, *{mm.title}* ({mm.date}) 원문")
             qq = quotes[quotes["chapter"] == ch.no] if not quotes.empty else quotes
             if len(qq):
                 st.markdown("**원문 인용(사용자 입력·출처 표기)**")
@@ -302,7 +362,7 @@ with tabs[3]:
                 st.caption("원문 인용 없음 — data/book_quotes.csv 에 장·쪽·판본과 함께 직접 확인한 짧은 인용을 추가하면 여기에 표시됩니다.")
 
 # ---------------- 탭 5: 품질 ----------------
-with tabs[4]:
+with T["quality"]:
     for m, res in results.items():
         st.subheader(f"{MARKET_LABELS[m]} 데이터 품질 — {qualities[m].grade} ({qualities[m].score:.0f}/100)")
         st.markdown("\n".join(f"- {s}" for s in reports[m].summary_lines() + qualities[m].reasons))
@@ -319,7 +379,7 @@ with tabs[4]:
         st.caption("프로그램이 검증하지 못하는 것: 원천 정의 변경, 수정치(빈티지), 상장폐지·편입 변화, 시장 구조 변화(17장).")
 
 # ---------------- 탭 6: 백테스트 ----------------
-with tabs[5]:
+with T["bt"]:
     if not used_real:
         st.info("백테스트는 사이드바에서 '실데이터'를 선택했을 때만 실행됩니다(가격·현금수익률 파일 필요).")
     for m in used_real:
@@ -358,12 +418,199 @@ with tabs[5]:
         st.divider()
 
 # ---------------- 탭 7: 보고서 ----------------
-with tabs[6]:
+with T["report"]:
     for m, res in results.items():
-        md = build_report(res, qualities[m], reports[m], lo, hi, st.session_state.get("qual_temp"), synthetic.get(m, False))
+        md = build_report(res, qualities[m], reports[m], lo, hi, st.session_state.get("qual_temp"), synthetic.get(m, False), rzones.get(m))
         st.download_button(f"{MARKET_LABELS[m]} 진단 보고서(.md)", md.encode("utf-8"),
                            file_name=f"cycleos_{m.lower()}_{res.latest()['month']}.md", key=f"md_{m}")
         st.download_button(f"{MARKET_LABELS[m]} 계산 결과(.csv)", export_frame(res).to_csv(index=False).encode("utf-8-sig"),
                            file_name=f"cycleos_{m.lower()}_scores.csv", key=f"csv_{m}")
         with st.expander(f"{MARKET_LABELS[m]} 보고서 미리보기"):
             st.markdown(md)
+
+# ---------------- 인과 사슬·R-zone ----------------
+with T["chain"]:
+    st.markdown("2·12장의 '과잉과 교정' 사슬을 고리별로 읽습니다. 각 고리는 가장 가까운 대리지표로 측정하고, 대리지표가 없으면 비워 둡니다. "
+                "**사슬이 순서대로 진행된다는 보장은 없습니다**(외생 충격·정책 개입).")
+    for m, res in results.items():
+        st.subheader(f"{MARKET_LABELS[m]} · {res.latest()['month']}")
+        rz = rzones.get(m)
+        links = chain_links(res, rz)
+        lf = links_frame(links)
+        fig = px.bar(lf.dropna(subset=["점수"]), x="점수", y="고리", orientation="h", range_x=[0, 100], text="점수",
+                     color="상태", color_discrete_map={"강함": "#c0392b", "중간": "#95a5a6", "약함": "#2e86c1"})
+        fig.update_layout(height=360, yaxis={"categoryorder": "array", "categoryarray": list(lf["고리"])[::-1]}, margin=dict(t=20, b=30))
+        st.plotly_chart(fig, key=f"chain_{m}")
+        st.write(_md(summarize(links)))
+        st.dataframe(lf, hide_index=True)
+        st.markdown("**R-zone — 신용과 자산가격의 동반 과열(취약성 누적)**")
+        st.caption(f"근거: {PAPER['citation']} ([NBER]({PAPER['url']})). 기업 R-zone: 3년 (기업부채/GDP) +{PAPER['bus_debt_pp']}%p 초과 & "
+                   f"실질 주가 3년 로그상승 +{PAPER['equity_real_log_pct']}% 초과. 가계 R-zone: (가계부채/GDP) +{PAPER['hh_debt_pp']}%p & 실질 주택가격 +{PAPER['house_real_log_pct']}%. "
+                   f"논문의 국가 패널에서 기업 R-zone 진입 시 3년 내 위기 확률 {PAPER['p_crisis_3y_bus']:.0%}(무조건부 1년 {PAPER['p_crisis_1y_uncond']:.0%}).")
+        if rz is None:
+            st.info("R-zone은 실데이터(가격 파일 포함)를 선택했을 때만 계산합니다.")
+            continue
+        for n in rz.notes:
+            st.caption("· " + n)
+        rl = rz.latest()
+        c = st.columns(4)
+        c[0].metric("기업 R-zone", {True: "진입", False: "아님", None: "계산 불가"}[rl["business"]])
+        c[1].metric("가계 R-zone", {True: "진입", False: "아님", None: "계산 불가"}[rl["household"]])
+        unit = "%p" if rz.method == "paper" else "%"
+        c[2].metric("신용 3년 변화", "—" if rl["bus_credit"] is None else f"{rl['bus_credit']:+.1f}{unit}")
+        c[3].metric("주가 3년 로그상승" + ("(실질)" if rz.method == "paper" else "(명목)"), "—" if rl["bus_price"] is None else f"{rl['bus_price']:+.1f}%")
+        t = rz.table.copy()
+        t.index = t.index.to_timestamp(how="end")
+        cols = ["bus_credit", "hh_credit", "bus_price", "hh_price"]
+        lab = {"bus_credit": "기업 신용 3년", "hh_credit": "가계 신용 3년", "bus_price": "주가 3년", "hh_price": "주택가격 3년"}
+        long = t[cols].reset_index(names="date").melt(id_vars="date", var_name="계열", value_name="값")
+        long["계열"] = long["계열"].map(lab)
+        figr = px.line(long, x="date", y="값", color="계열", title="R-zone 구성요소(3년 변화)")
+        for _, ep in rz.episodes().iterrows():
+            figr.add_vrect(x0=pd.Period(ep["시작"], "M").to_timestamp(), x1=pd.Period(ep["끝"], "M").to_timestamp(how="end"),
+                           fillcolor="rgba(200,40,40,0.12)", line_width=0)
+        figr.update_layout(height=340)
+        st.plotly_chart(figr, key=f"rz_{m}")
+        st.markdown("R-zone 구간(빨간 음영)")
+        st.dataframe(rz.episodes(), hide_index=True)
+        st.markdown("R-zone 여부별 이후 주가(사례 정리 — 표본이 작아 통계 검정 아님)")
+        st.dataframe(rzone_outcomes(rz, prices[m]), hide_index=True)
+
+# ---------------- 계산기 ----------------
+with T["calc"]:
+    st.markdown("사이클 판단을 **'얼마에, 얼마나'** 로 옮기는 계산기입니다. 입력은 모두 사용자의 가정이며, 결과는 그 가정에서의 산술일 뿐 예측이 아닙니다.")
+    ref_m = next(iter(results))
+    ref_reg = classify(results[ref_m].latest()["market_heat"], results[ref_m].latest()["credit_stress"], lo, hi)
+    with st.expander("① 기대값 — 승률과 손익 크기(1장)", expanded=True):
+        a, b, c, d = st.columns(4)
+        pw = a.number_input("이익 확률", 0.0, 1.0, 0.4, 0.05, key="ev_pw")
+        g = b.number_input("평균 이익(%)", 0.0, 1000.0, 40.0, 1.0, key="ev_g")
+        pl = c.number_input("손실 확률", 0.0, 1.0, 0.6, 0.05, key="ev_pl")
+        l_ = d.number_input("평균 손실(%, 양수)", 0.0, 100.0, 10.0, 1.0, key="ev_l")
+        try:
+            r = calc.expected_value(pw, g, pl, l_)
+            st.write(f"기대값 **{r['ev_pct']:+.2f}%** · 손익비 {r['payoff_ratio']:.2f} · 기대값 0이 되는 이익 확률 {r['breakeven_p_win']:.0%}")
+            st.caption("승률이 낮아도 손익비가 크면 기대값이 양수일 수 있습니다. 확률·크기는 가정이며, 영구 손실 가능성은 따로 봐야 합니다.")
+        except ValueError as e:
+            st.error(str(e))
+    with st.expander("② 기대수익 분해 — R ≈ 배당수익률 + 이익성장 + 배수 변화(12·18장)", expanded=True):
+        res0 = results[ref_m]
+        mkey = "cape" if ref_m == "US" else "kospi_per"
+        cur_mult = res0.features[mkey].dropna()
+        dflt_now = float(cur_mult.iloc[-1]) if len(cur_mult) else 20.0
+        dflt_end = float(cur_mult.tail(120).median()) if len(cur_mult) else 15.0
+        dy0 = 2.0
+        if prices.get(ref_m) is not None and "dividend_yield_pct" in prices[ref_m]:
+            dys = prices[ref_m]["dividend_yield_pct"].dropna()
+            dy0 = float(dys.iloc[-1]) if len(dys) else 2.0
+        st.caption(f"기본값: {MARKET_LABELS[ref_m]} 현재 {'CAPE' if ref_m == 'US' else 'PER'} {dflt_now:.1f}, 종료 배수 = 최근 120개월 중앙값 {dflt_end:.1f}, 배당수익률 = 가격 파일 최신값. 모두 바꿀 수 있습니다.")
+        a, b, c, d, e = st.columns(5)
+        dy = a.number_input("배당수익률(%)", 0.0, 20.0, round(dy0, 2), 0.1, key="rd_dy")
+        gg = b.number_input("주당이익 성장률(연 %)", -50.0, 50.0, 5.0, 0.5, key="rd_g")
+        mn = c.number_input("현재 배수", 0.1, 200.0, round(dflt_now, 1), 0.5, key="rd_mn")
+        me = d.number_input("종료 배수", 0.1, 200.0, round(dflt_end, 1), 0.5, key="rd_me")
+        yrs = e.number_input("기간(년)", 1.0, 30.0, 10.0, 1.0, key="rd_y")
+        r = calc.return_decomposition(dy, gg, mn, me, yrs)
+        st.write(f"배수 변화 효과 **{r['multiple_effect_pct']:+.2f}%/년** → 연 기대수익 **{r['exact_pct']:.2f}%** (단순 합 근사 {r['approx_pct']:.2f}%)")
+        sens = pd.DataFrame(calc.return_sensitivity(dy, gg, mn, yrs, [round(me * k, 1) for k in (0.8, 1.0, 1.2)], [gg - 2, gg, gg + 2]))
+        st.dataframe(sens.pivot(index="성장률(%)", columns="종료 배수", values="연 기대수익(%)"))
+        st.caption("후행 PER은 이익 정점에서 낮아 보입니다(6장). 한국의 경우 '현재 PER'이 이익 급증으로 낮아진 상태인지 함께 보세요.")
+    with st.expander("③ 신용 — 기대손실 EL = 부도율 × 손실률, 스프레드 여유(9·10장)"):
+        a, b, c = st.columns(3)
+        sp = a.number_input("스프레드(bp)", 0.0, 5000.0, 400.0, 10.0, key="cr_sp")
+        pdp = b.number_input("연 부도율(%)", 0.0, 100.0, 3.0, 0.5, key="cr_pd")
+        lgd = c.number_input("부도 시 손실률 LGD(%)", 0.0, 100.0, 60.0, 5.0, key="cr_lgd")
+        r = calc.credit_cushion(sp, pdp, lgd)
+        st.write(f"기대손실 **{r['expected_loss_bp']:.0f}bp** · 스프레드 여유 **{r['cushion_bp']:+.0f}bp** · 손익분기 부도율 {r['breakeven_pd_pct']:.1f}%")
+        st.caption("스프레드에는 유동성·위험 프리미엄도 섞여 있어 '여유'를 확정 초과수익으로 읽으면 안 됩니다. 선순위·담보 여부에 따라 LGD가 크게 다릅니다.")
+    with st.expander("④ 다단계 판단이 모두 맞을 확률(4·15장)"):
+        k = st.slider("판단 단계 수(예: 경제→산업→기업→가격)", 2, 6, 4, key="jp_n")
+        p1 = st.slider("각 단계가 맞을 확률", 0.3, 0.95, 0.6, 0.05, key="jp_p")
+        r = calc.joint_probability([p1] * k)
+        st.write(f"독립 가정 **{r['independent']:.1%}** ~ 완전 상관 {r['perfectly_correlated']:.0%} 사이")
+    with st.expander("⑤ 매도 점검 — 'Selling Out'(2022) 기준: 심리가 아니라 전망"):
+        sel = {q.key: st.checkbox(q.text + (" (전망)" if q.kind == "outlook" else " (심리)"), key=f"sell_{q.key}") for q in calc.SELL_QUESTIONS}
+        r = calc.sell_check(sel)
+        st.write("**" + r["verdict"] + "**")
+        st.caption("원문 취지: 매도 이유는 투자의 전망과 다른 기회와의 상대 비교(“the discipline of relative selection”)로 정해야 합니다.")
+    with st.expander("⑥ 3계층 점검 — 시장 국면 × 기업 경제성 × 가격(안전마진)"):
+        st.caption(f"현재 {MARKET_LABELS[ref_m]} 국면 다이얼 {ref_reg.dial} → 요구 안전마진 {calc.DEFAULT_REQUIRED_DISCOUNT.get(ref_reg.dial, 30):.0f}% "
+                   "(다이얼별 요구치는 책의 수치가 아니라 개발자 설계값)")
+        a, b, c, d = st.columns(4)
+        roic = a.number_input("ROIC(%)", -100.0, 200.0, 12.0, key="cc_roic")
+        wacc = b.number_input("WACC(%)", 0.0, 30.0, 8.0, key="cc_wacc")
+        icr = c.number_input("이자보상배율(배)", -50.0, 500.0, 6.0, key="cc_icr")
+        nd = d.number_input("순차입금/EBITDA(배)", -20.0, 50.0, 1.5, key="cc_nd")
+        a, b, c, d = st.columns(4)
+        fcf = a.number_input("FCF/순이익(%)", -200.0, 300.0, 80.0, key="cc_fcf")
+        pr = b.number_input("현재 주가", 0.01, 1e9, 70.0, key="cc_pr")
+        iv = c.number_input("내재가치 추정(주당)", 0.01, 1e9, 100.0, key="cc_iv")
+        dial = d.selectbox("적용 다이얼", [-2, -1, 0, 1, 2], index=[-2, -1, 0, 1, 2].index(ref_reg.dial) if ref_reg.dial is not None else 2, key="cc_dial")
+        r = calc.company_check(roic, wacc, icr, nd, fcf, pr, iv, dial)
+        st.dataframe(pd.DataFrame(r["checks"], columns=["항목", "통과", "근거"]), hide_index=True)
+        st.write("**" + r["verdict"] + "**")
+    with st.expander("⑦ 위험 예산으로 비중 정하기(14장)"):
+        a, b = st.columns(2)
+        rb = a.number_input("틀렸을 때 감당할 포트폴리오 손실(%)", 0.1, 50.0, 2.0, 0.5, key="pb_rb")
+        dn = b.number_input("이 종목의 비관 시나리오 하락폭(%)", 1.0, 100.0, 40.0, 5.0, key="pb_dn")
+        r = calc.position_from_risk_budget(rb, dn)
+        st.write(f"최대 비중 **{r['weight_pct']:.1f}%**" + (" (상한 적용)" if r["capped"] else ""))
+
+# ---------------- 판단 기록장 ----------------
+with T["journal"]:
+    st.markdown("매달 판단을 기록하고 3·6·12개월 뒤 **결과(방향 적중)와 과정(무효화 조건 기록)** 을 따로 채점합니다(16·18장). "
+                f"기록은 이 PC의 `{JOURNAL.relative_to(ROOT)}`에만 저장됩니다.")
+    try:
+        jdf = jr.load(JOURNAL)
+    except ValueError as e:
+        st.error(str(e))
+        jdf = jr.empty()
+    jm = st.selectbox("시장", list(results), format_func=lambda x: MARKET_LABELS[x], key="j_m")
+    jlt = results[jm].latest()
+    jreg = classify(jlt["market_heat"], jlt["credit_stress"], lo, hi)
+    st.caption(f"현재 CycleOS: {jlt['month']} · 과열 {_fmt(jlt['market_heat'])} · 스트레스 {_fmt(jlt['credit_stress'])} · {jreg.label} · 모델 다이얼 {jreg.dial}")
+    with st.form("journal_form"):
+        a, b, c = st.columns(3)
+        my_dial = a.select_slider("내 판단(다이얼)", [-2, -1, 0, 1, 2], value=0)
+        w = b.number_input("실제 주식 비중(%)", 0.0, 100.0, 60.0, 5.0)
+        rv = c.selectbox("채점 시점(개월 후)", [3, 6, 12], index=1)
+        thesis = st.text_area("판단 근거(한 줄 이상)")
+        inval = st.text_area("무효화 조건 — 어떤 증거가 나오면 판단을 바꿀 것인가")
+        ok = st.form_submit_button("기록 저장")
+    if ok:
+        try:
+            entry = jr.make_entry(str(pd.Timestamp.today().date()), jm, jlt["month"], int(my_dial), thesis, inval, int(rv), float(w),
+                                  jlt, jreg.label, jreg.dial)
+            jdf = jr.append(JOURNAL, entry)
+            st.success("저장했습니다.")
+        except ValueError as e:
+            st.error(str(e))
+    if len(jdf):
+        avail = {m: __import__("cycleos.backtest", fromlist=["load_price"]).load_price(PRICE[m]) for m in ("KR", "US") if PRICE[m].exists()}
+        sc = jr.score(jdf, avail)
+        st.write(jr.summary(sc))
+        st.dataframe(sc, hide_index=True)
+        st.download_button("기록장 CSV 내려받기", jdf.to_csv(index=False).encode("utf-8-sig"), file_name="cycleos_journal.csv")
+    else:
+        st.caption("아직 기록이 없습니다.")
+
+# ---------------- 원문·논문 ----------------
+with T["lib"]:
+    st.markdown("### 1차 출처: Howard Marks의 오크트리 메모")
+    st.caption("책 본문은 저작권 보호 대상이라 수록하지 않습니다. 같은 저자가 같은 주제로 무료 공개한 메모(영문 원문 + 오크트리 공식 한국어 번역)를 연결합니다. "
+               "요약은 개발자 작성, 인용은 원문 PDF에서 직접 확인한 짧은 문장입니다(2026-12-01 확인).")
+    st.dataframe(memos_frame(), hide_index=True, column_config={"원문": st.column_config.LinkColumn(), "공식 한국어 번역": st.column_config.LinkColumn()})
+    st.markdown("### 사실 확인표 — 첨부 보고서·이전 답변의 주장 대조")
+    for _, f in fact_checks_frame().iterrows():
+        with st.expander(f"[{f['판정']}] {f['주장']}"):
+            st.markdown(_md(f"{f['근거']}\n\n출처: {f['출처']}"))
+    st.markdown("### 막스의 5대 마켓 콜 vs CycleOS(미국 실데이터)")
+    if "US" in results and rzones.get("US") is not None:
+        cb = compare_calls(results["US"], prices["US"], rzones["US"], lo, hi)
+        st.dataframe(cb, hide_index=True)
+        st.write(_md(agreement_summary(cb)))
+    else:
+        st.info("사이드바에서 미국 '실데이터'를 선택하면 막스가 『Taking the Temperature』(2023)에서 회고한 다섯 시점을 CycleOS로 재현합니다.")
+    st.markdown("### 관련 학술 연구")
+    st.dataframe(papers_frame(), hide_index=True, column_config={"링크": st.column_config.LinkColumn()})
+    st.caption("지지 연구(신용·심리 사이클)와 반론 연구(타이밍의 어려움)를 함께 둡니다. CycleOS 백테스트에서 국면 규칙이 고정 배분을 이기지 못한 결과는 Goyal·Welch(2008)와 같은 방향입니다.")

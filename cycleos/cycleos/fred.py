@@ -87,6 +87,30 @@ def build_us_frame(fetch: Callable[[str], str] = http_get, columns=None) -> Tupl
     return df.reset_index(drop=True), prov
 
 
+# 부채/GDP(연준 Z.1 금융계정, 분기). Greenwood·Hanson·Shleifer·Sørensen(2022) 'R-zone'의 신용 측정과 같은 정의:
+# 3년간 (부채/GDP) 변화. 부채 단위는 백만 달러(수준), GDP는 십억 달러(연율) → 비율(%) = 부채/1000/GDP×100.
+DEBT_SERIES: Dict[str, str] = {
+    "bus_debt_gdp_pct": "BCNSDODNS",   # 비금융 법인 부채증권+대출
+    "hh_debt_gdp_pct": "CMDEBT",       # 가계·비영리 신용시장 부채
+}
+
+
+def debt_to_gdp(fetch: Callable[[str], str] = http_get) -> Tuple[pd.DataFrame, Dict[str, str]]:
+    gdp = parse_fred_csv(fetch(URL.format(sid="GDP")))
+    gdp.index = gdp.index.to_period("Q")
+    out, prov = {}, {}
+    for col, sid in DEBT_SERIES.items():
+        d = parse_fred_csv(fetch(URL.format(sid=sid)))
+        d.index = d.index.to_period("Q")
+        r = (d / 1000.0 / gdp * 100.0).dropna()
+        r.index = r.index.asfreq("M", how="end")        # 분기 말 월에 기록(관측월 기준)
+        out[col] = r
+        prov[col] = f"FRED {sid} ÷ GDP (Z.1, 분기)"
+    df = pd.DataFrame(out).sort_index()
+    df.insert(0, "date", df.index.astype(str))
+    return df.reset_index(drop=True), prov
+
+
 def combine(primary: pd.DataFrame, secondary: pd.DataFrame) -> pd.DataFrame:
     """load_frame 결과 2개 결합: primary(사용자 CSV) 우선, 비어 있는 칸만 secondary(FRED)로 채움."""
     # 과거 쪽으로는 이력을 늘릴 수 있지만, 기준월은 primary(사용자 데이터)의 마지막 월을 넘지 않는다.

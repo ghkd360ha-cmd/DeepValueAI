@@ -55,4 +55,28 @@ def test_checklist_affects_temperature():
     for it in __import__("cycleos.checklist", fromlist=["x"]).TEMPERATURE_ITEMS:
         at.select_slider(key=f"t_{it.key}").set_value("5")
     run(at)
-    assert any(m.label == "정성 시장 온도" and m.value == "100/100" for m in at.metric)
+    assert any(m.label == "보완 문항 온도" and m.value == "100/100" for m in at.metric)
+
+
+def test_poor_mans_guide_original_rows_drive_score():
+    from cycleos.poor_mans_guide import ROWS
+    at = run(st_testing.AppTest.from_file(APP, default_timeout=120))
+    for r in ROWS[:15]:
+        radio = at.radio(key=f"pmg_{r.key}")
+        radio.set_value(radio.options[0])          # 왼쪽(과열 쪽)
+    run(at)
+    assert any(m.label == "왼쪽(과열 쪽) 비율" and m.value == "100%" for m in at.metric)
+    assert any("지갑" in md.value for md in at.markdown)
+
+
+def test_v04_tabs_render_with_real_us():
+    if not (ROOT / "data" / "real" / "us_monthly.csv").exists():
+        pytest.skip("실데이터 미구축")
+    at = run(st_testing.AppTest.from_file(APP, default_timeout=180))
+    at.radio(key="view").set_value("한국+미국 비교")
+    run(at)
+    labels = [m.label for m in at.metric]
+    assert labels.count("기업 R-zone") == 2 and labels.count("가계 R-zone") == 2
+    md = " ".join(m.value for m in at.markdown)
+    assert "확장 쪽 고리" in md and "막스의 판단과 같았습니다" in md
+    assert "기대값" in md and "배수 변화 효과" in md

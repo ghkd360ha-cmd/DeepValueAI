@@ -37,7 +37,9 @@ def md_table(df: pd.DataFrame, cols: List[str]) -> str:
 
 
 def build_report(result: MarketResult, quality: Quality, data_report=None, lo: float = 40, hi: float = 65,
-                 qual_temp: Optional[float] = None, synthetic: bool = False) -> str:
+                 qual_temp: Optional[float] = None, synthetic: bool = False, rzone=None) -> str:
+    from .causal import chain_links, links_frame, summarize
+    from .library import memos_for_chapter
     lt = result.latest()
     reg = classify(lt["market_heat"], lt["credit_stress"], lo, hi)
     hist = regime_history(result.scores["market_heat"], result.scores["credit_stress"], lo, hi)
@@ -64,9 +66,16 @@ def build_report(result: MarketResult, quality: Quality, data_report=None, lo: f
     if not quality.usable:
         lines.append("- ⚠️ 신뢰도 C/D: 포지션 조정 근거로 사용하지 마세요.")
     if qual_temp is not None:
-        lines.append(f"- 정성 시장 온도(체크리스트): {qual_temp:.0f}")
+        lines.append(f"- 정성 점검(가난한 자의 시장평가 지침, 왼쪽=과열 쪽 비율): {qual_temp:.0f}%")
+    if rzone is not None:
+        rl = rzone.latest()
+        state = {True: "**진입**", False: "해당 없음", None: "계산 불가"}[rl["any"]]
+        lines.append(f"- R-zone(신용+가격 동반 과열, Greenwood 외 2022): {state} · 최근 36개월 중 {rl['months_in_rzone_last36']}개월"
+                     + (" · 논문 임계값" if rzone.method == "paper" else " · 자기 분포 변형(논문 확률 적용 불가)"))
     lines += ["", "## 2. 축별 점수", md_table(result.pillar_latest(), ["축", "점수", "커버리지(%)", "과열 가중치(%)", "근거 장"]),
               "## 3. 지표별 근거", md_table(ev, ["축", "지표", "값", "단위", "관측월", "백분위", "표본수", "방향", "상태"]),
+              "## 3-1. 인과 사슬(2·12장)", md_table(links_frame(chain_links(result, rzone)), ["고리", "대리지표", "점수", "3개월 변화", "상태"]),
+              summarize(chain_links(result, rzone)), "",
               "## 4. 반대 증거(스틸맨)"]
     for w in cycle_warnings(lt["market_heat"], lt["credit_stress"], lt["momentum"], lo, hi):
         lines.append(f"- ⚠️ {w}")
@@ -80,9 +89,11 @@ def build_report(result: MarketResult, quality: Quality, data_report=None, lo: f
     for no in reg.chapters:
         c = chapter(no)
         lines.append(f"- {no}장 {c.title_ko}: {c.question}")
+        for mm in memos_for_chapter(no)[:2]:
+            lines.append(f"  - 관련 오크트리 메모: [{mm.title}]({mm.url}) ({mm.date})" + (f" · [공식 한국어 번역]({mm.kr_url})" if mm.kr_url else ""))
     lines += ["", "## 7. 한계", f"- {DISCLAIMER}",
               "- 데이터의 정의 변경·수정치(빈티지)·구조 변화는 프로그램이 판별하지 못합니다.",
-              f"- 책 관련 문장은 『{BOOK['title_ko']}』의 요약·해석이며 원문 인용이 아닙니다."]
+              f"- 책 관련 문장은 『{BOOK['title_ko']}』의 요약·해석이며 원문 인용이 아닙니다. 메모 링크는 저자의 1차 출처입니다."]
     if data_report is not None:
         lines += ["", "## 부록. 입력 데이터 점검"] + [f"- {s}" for s in data_report.summary_lines()]
     return "\n".join(lines) + "\n"

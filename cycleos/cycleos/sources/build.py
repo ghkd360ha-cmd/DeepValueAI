@@ -24,6 +24,7 @@ OUT = Path(__file__).resolve().parents[2] / "data" / "real"
 START = "200001"
 END = f"{pd.Timestamp.now().year}12"   # v0.3.2: 하드코딩(202612) 제거 — 해가 바뀌어도 새 데이터 수집
 REFRESH = True                          # 갱신 명령은 항상 원천에서 다시 받음(캐시는 오프라인 폴백용)
+ONLY = None                             # "--us-only" → 미국만 재구축
 
 
 def yoy(s: pd.Series) -> pd.Series:
@@ -114,6 +115,10 @@ def build_us() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
                                              "indpro_yoy_pct", "unrate_pct", "policy_rate_pct", "home_price_yoy_pct"])
     fr.index = pd.PeriodIndex(fr["date"], freq="M")
     fr = fr.drop(columns="date")
+    dg, dprov = fred.debt_to_gdp()
+    dg.index = pd.PeriodIndex(dg["date"], freq="M")
+    fr = fr.join(dg.drop(columns="date"), how="outer")
+    fprov.update(dprov)
     sh = sh[sh.index >= pd.Period("1990-01", "M")]
     prov = {k: {"source": v, "note": "FRED 현재 빈티지"} for k, v in fprov.items()}
     cols = {}
@@ -132,7 +137,8 @@ def build_us() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
     df = df[df.index <= sh.index.max()]   # 기준월을 밸류에이션(Shiller) 마지막 완성 월에 맞춤
     df.insert(0, "date", df.index.astype(str))
     price = pd.DataFrame({"date": sh.index.astype(str), "index_level": sh["price"].values,
-                          "dividend_yield_pct": (sh["dividend"] / sh["price"] * 100).values})
+                          "dividend_yield_pct": (sh["dividend"] / sh["price"] * 100).values,
+                          "cpi": sh["cpi"].values})       # 실질 주가·주택가격 계산용(R-zone)
     price = price[pd.PeriodIndex(price["date"], freq="M") < today]   # sh 는 이미 미완성 월 제외
     ff = fr["policy_rate_pct"]
     price["cash_rate_pct"] = ff.reindex(pd.PeriodIndex(price["date"], freq="M")).ffill().values
@@ -164,6 +170,18 @@ def main() -> None:
     allprov = {"built_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "ecos_key": "sample(공개 시험키)" if ecos._key() == "sample" else "user key",
                "refresh": REFRESH}
+    if ONLY == "US":                  # ECOS 키 없이 미국만 갱신(한국 파일·출처는 유지)
+        old = json.loads((OUT / "provenance.json").read_text(encoding="utf-8")) if (OUT / "provenance.json").exists() else {}
+        allprov["KR"] = old.get("KR", {})
+        allprov["note"] = "US만 재구축(--us-only). KR 파일은 이전 빌드 그대로."
+        us, usp, uprov = build_us()
+        us.to_csv(OUT / "us_monthly.csv", index=False)
+        usp.to_csv(OUT / "us_price.csv", index=False)
+        allprov["US"] = uprov
+        allprov["cache_fallbacks"] = shiller.WARNINGS
+        print("US", us.shape, us["date"].iloc[0], us["date"].iloc[-1])
+        (OUT / "provenance.json").write_text(json.dumps(allprov, ensure_ascii=False, indent=2), encoding="utf-8")
+        return
     kr, krp, kprov = build_kr()
     if MANUAL_KR.exists():
         try:
@@ -190,6 +208,8 @@ def main() -> None:
 
 if __name__ == "__main__":
     import sys as _sys
+    if "--us-only" in _sys.argv:
+        ONLY = "US"
     if "--offline" in _sys.argv:   # 네트워크 없이 캐시만으로 재구성
         REFRESH = False
     main()

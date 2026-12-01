@@ -1,4 +1,4 @@
-# CycleOS KR·US 0.3 — 하워드 막스 마켓 사이클 위치 진단
+# CycleOS KR·US 0.4 — 하워드 막스 마켓 사이클 위치 진단
 
 『투자와 마켓 사이클의 법칙』(Howard Marks, *Mastering the Market Cycle*, 2018)의 관점을 **한국·미국** 시장 데이터에 적용하는 설명 가능한 의사결정 보조 도구입니다.
 
@@ -8,7 +8,7 @@
 ```bash
 python -m venv .venv && source .venv/bin/activate      # Windows: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                                               # 149개 테스트
+pytest -q                                               # 190개 테스트
 python -m cycleos.sources.build                         # 실데이터 갱신(ECOS·FRED·Shiller)
 streamlit run app.py                                    # 어느 폴더에서 실행해도 됨
 python cli.py --market KR --csv data/demo_kr_SYNTHETIC.csv --out report.md   # Streamlit 없이
@@ -17,10 +17,14 @@ python cli.py --market KR --csv data/demo_kr_SYNTHETIC.csv --out report.md   # S
 ## 2. 화면 구성
 | 탭 | 내용 | 책 근거 |
 |---|---|---|
-| 진단 | 과열·신용 스트레스·모멘텀, 국면, 공격성 다이얼(−2~+2), 반대 증거, 무효화 조건, 지표별 근거(관측월·표본수) | 1·12·14·15장 |
+| 진단 | 과열·신용 스트레스·모멘텀, 국면, 공격성 다이얼(−2~+2), R-zone 경보, 인과 사슬 요약, 반대 증거, 무효화 조건, 지표별 근거 | 1·12·14·15장 |
+| 인과 사슬·R-zone (v0.4) | 8개 고리(경제→낙관→위험회피 약화→신용→가격→취약성→경색→비관)를 고리별 대리지표로 측정. R-zone(Greenwood 외 2022) 구간·구성요소·이후 성과 | 2·9·10·12장 |
 | 한·미 비교 | 두 시장의 국면·추이 비교(기준월 불일치 경고) | 12장 |
-| 온도 체크리스트 | 정성 '시장 온도' 12문항 ↔ 정량 과열 비교, '성공의 사이클' 자가진단 | 13·16장 |
-| 책 18장 | 장별 핵심 주장(요약)·논증 구조·숨은 전제·프로그램 반영·점검 질문, 사용자 입력 원문 인용 | 전 장 |
+| 온도 체크리스트 | **원문 '가난한 자의 시장평가 지침'(2006) 23행** + 정량 지표의 '데이터 참고' 방향, 한국 보완 12문항, '성공의 사이클' 자가진단 | 12·13·16장 |
+| 계산기 (v0.4) | 기대값, 기대수익 분해(배당+성장+배수 변화), 신용 기대손실·스프레드 여유, 다단계 판단 결합확률, 매도 점검(Selling Out), 3계층 점검(국면×기업×안전마진), 위험 예산 비중 | 1·9·10·12·14장 |
+| 판단 기록장 (v0.4) | 월별 판단·무효화 조건 기록 → 3·6·12개월 뒤 결과(방향)와 과정(규율) 분리 채점, 모델과의 비교 | 16·18장 |
+| 책 18장 | 장별 요약·논증·한계·점검 질문 + **같은 주제의 오크트리 메모 원문/공식 한국어 번역 링크와 원문 짧은 인용** | 전 장 |
+| 원문·논문 (v0.4) | 메모 26편, 사실 확인표, 막스의 5대 마켓 콜 vs CycleOS, 관련 논문 8편(지지·반론) | — |
 | 데이터 품질 | 형식 변환·해석 불가 셀·월 결측·단위 경고·중복 신호(ρ≥0.8) | 레드팀 |
 | 보고서 | 마크다운 진단 보고서, 전체 계산 CSV | 18장 |
 
@@ -56,5 +60,14 @@ python cli.py --market KR --csv data/demo_kr_SYNTHETIC.csv --out report.md   # S
 - **ECOS 키를 넣는 위치:** ECOS 키는 HTTP 헤더가 아니라 **URL 경로**에 들어갑니다. 그래서 클라우드 환경의 'Network secrets'(헤더 자동 주입)로는 작동하지 않습니다. 환경 설정의 **환경변수**에 `ECOS_API_KEY`를 추가하세요(새 세션부터 적용).
 - **백테스트:** `python cli.py --market KR --csv data/real/kr_monthly.csv --price data/real/kr_price.csv --backtest-out BT.md`. 결과는 `BACKTEST_REPORT.md`와 앱의 '백테스트' 탭에서 볼 수 있습니다.
 
-## 8. 한계
+## 8. v0.4 추가(원문·논문 반영)
+자세한 조사 기록은 `RESEARCH_SOURCES.md`에 있습니다.
+- `cycleos/library.py`: 오크트리 메모 26편(날짜는 PDF 본문 기준, 인용은 원문에서 직접 확인), 논문 8편, 사실 확인표, 5대 마켓 콜.
+- `cycleos/poor_mans_guide.py`: 2006년 원문 표 23행 + 결론 5행. 점수화는 개발자가 붙인 요약 장치입니다.
+- `cycleos/fragility.py`: R-zone. 미국은 논문 임계값(기업부채/GDP +8.99%p & 실질 주가 +26.56%, 가계부채/GDP +7.60%p & 실질 주택 +12.67%, 3년 변화)을 그대로 씁니다. 한국은 자기 분포 변형이라 논문 확률을 쓸 수 없습니다.
+- `cycleos/causal.py`, `casebook.py`, `calculators.py`, `journal.py`(기록은 `data/journal.csv`, 저장소 제외).
+- 미국 데이터에 `bus_debt_gdp_pct`, `hh_debt_gdp_pct`(FRED Z.1 ÷ GDP, 맥락 지표·채점 제외)와 `us_price.csv`의 `cpi`를 추가했습니다. 기존 점수는 변하지 않습니다(검증함).
+- `python -m cycleos.sources.build --us-only`: ECOS 키 없이 미국만 갱신합니다.
+
+## 9. 한계
 한국 데이터 자동 수집(ECOS·KRX·KOFIA)은 아직 없습니다. 백테스트·빈티지 저장도 없고, 가중치·임계값은 최적화하지 않았습니다. 구조 변화(밸류업·산업 구성 변화)는 판별하지 못합니다. 자세한 내용은 `AUDIT_REPORT.md`를 참고하세요.

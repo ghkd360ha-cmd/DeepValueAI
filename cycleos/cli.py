@@ -45,8 +45,15 @@ def main(argv=None) -> int:
     print(f"[{res.market}] 기준월 {lt['month']} | 과열 {fmt(lt['market_heat'])} | 스트레스 {fmt(lt['credit_stress'])} | "
           f"모멘텀 {fmt(lt['momentum'])} | 국면 {reg.label} | 신뢰도 {q.grade}({q.score:.0f})")
     synthetic = a.synthetic or "SYNTHETIC" in Path(a.csv).name.upper()
+    rz = None
+    if a.price:
+        import pandas as pd
+        from cycleos.fragility import compute_rzone
+        rz = compute_rzone(res, pd.read_csv(a.price))
+        rl = rz.latest()
+        print(f"R-zone({rz.method}): {'진입' if rl['any'] else '해당 없음' if rl['any'] is not None else '계산 불가'} · 최근 36개월 중 {rl['months_in_rzone_last36']}개월")
     if a.out:
-        Path(a.out).write_text(build_report(res, q, rep, a.lo, a.hi, synthetic=synthetic), encoding="utf-8")
+        Path(a.out).write_text(build_report(res, q, rep, a.lo, a.hi, synthetic=synthetic, rzone=rz), encoding="utf-8")
         print(f"보고서 저장: {a.out}")
     if a.price:
         from cycleos.backtest import evaluate, load_price, threshold_grid

@@ -1,6 +1,6 @@
 {
-  "built_at_utc": "2026-12-01T05:46:36+00:00",
-  "ecos_key": "user key",
+  "built_at_utc": "2026-12-01T14:49:20+00:00",
+  "ecos_key": "sample(공개 시험키)",
   "refresh": true,
   "KR": {
     "kospi_per": {
@@ -99,6 +99,7 @@
       "note": "1차 출처 확인 책임은 입력자"
     }
   },
+  "note": "US만 재구축(--us-only). KR 파일은 이전 빌드 그대로.",
   "US": {
     "baa_spread_bp": {
       "source": "FRED BAA10Y",
@@ -130,6 +131,14 @@
     },
     "home_price_yoy_pct": {
       "source": "FRED CSUSHPINSA",
+      "note": "FRED 현재 빈티지"
+    },
+    "bus_debt_gdp_pct": {
+      "source": "FRED BCNSDODNS ÷ GDP (Z.1, 분기)",
+      "note": "FRED 현재 빈티지"
+    },
+    "hh_debt_gdp_pct": {
+      "source": "FRED CMDEBT ÷ GDP (Z.1, 분기)",
       "note": "FRED 현재 빈티지"
     },
     "cape": {
