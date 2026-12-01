@@ -98,6 +98,8 @@ def build_kr() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
 
 def build_us() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
     sh = shiller.parse(shiller.download())
+    if sh.attrs.get("partial_last"):
+        sh = sh.iloc[:-1]          # 월중 값으로 채워진 미완성 마지막 월 제외
     fr, fprov = fred.build_us_frame(columns=["baa_spread_bp", "nfci", "bus_loan_delinq_pct", "sloos_net_tightening_pct",
                                              "indpro_yoy_pct", "unrate_pct", "policy_rate_pct", "home_price_yoy_pct"])
     fr.index = pd.PeriodIndex(fr["date"], freq="M")
@@ -117,13 +119,33 @@ def build_us() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
     # 미공개 미래 월 제거: Shiller 최신 월은 월중 값(예: 11월 12일 종가)이므로 진행 중인 달은 제외
     today = pd.Timestamp.now(tz="UTC").tz_localize(None).to_period("M")
     df = df[df.index < today]
+    df = df[df.index <= sh.index.max()]   # 기준월을 밸류에이션(Shiller) 마지막 완성 월에 맞춤
     df.insert(0, "date", df.index.astype(str))
     price = pd.DataFrame({"date": sh.index.astype(str), "index_level": sh["price"].values,
                           "dividend_yield_pct": (sh["dividend"] / sh["price"] * 100).values})
-    price = price[pd.PeriodIndex(price["date"], freq="M") < today]
+    price = price[pd.PeriodIndex(price["date"], freq="M") < today]   # sh 는 이미 미완성 월 제외
     ff = fr["policy_rate_pct"]
     price["cash_rate_pct"] = ff.reindex(pd.PeriodIndex(price["date"], freq="M")).ffill().values
     return df.reset_index(drop=True), price.reset_index(drop=True), prov
+
+
+MANUAL_KR = OUT / "manual_kr.csv"
+
+
+def merge_manual(kr: pd.DataFrame, manual_path: Path) -> Tuple[pd.DataFrame, list]:
+    """사용자가 1차 출처(KRX 정보데이터시스템 PBR, 금감원 보도자료 PF 연체율 등)에서 옮겨 적은 값을 병합.
+
+    규칙: ECOS 값이 있는 칸은 덮어쓰지 않는다(ECOS 우선). 수동 파일도 data_io 검증을 그대로 통과해야 한다.
+    """
+    from ..data_io import load_frame
+    from ..fred import combine
+    base, _ = load_frame(kr, "KR")
+    man, rep = load_frame(manual_path, "KR")
+    filled = [c for c in man.columns if c != "date" and man[c].notna().any()]
+    merged = combine(base, man)
+    out = merged.drop(columns="date")
+    out.insert(0, "date", out.index.astype(str))
+    return out.reset_index(drop=True), filled
 
 
 def main() -> None:
@@ -131,6 +153,14 @@ def main() -> None:
     allprov = {"built_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "ecos_key": "sample(공개 시험키)" if ecos._key() == "sample" else "user key"}
     kr, krp, kprov = build_kr()
+    if MANUAL_KR.exists():
+        try:
+            kr, filled = merge_manual(kr, MANUAL_KR)
+            for c in filled:
+                kprov[c] = {"source": "사용자 수동 입력(data/real/manual_kr.csv)", "note": "1차 출처 확인 책임은 입력자"}
+            print("수동 입력 병합:", filled)
+        except ValueError as exc:
+            print("수동 입력 파일 무시(검증 실패):", exc)
     kr.to_csv(OUT / "kr_monthly.csv", index=False)
     krp.to_csv(OUT / "kr_price.csv", index=False)
     allprov["KR"] = kprov

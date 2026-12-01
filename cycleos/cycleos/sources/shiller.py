@@ -56,6 +56,9 @@ def parse(source: Union[str, Path, bytes]) -> pd.DataFrame:
     idx = pd.PeriodIndex([decimal_to_period(v) for v in body[0]], freq="M")
     out = pd.DataFrame({"price": num(1), "dividend": num(2), "earnings": num(3), "cpi": num(4),
                         "gs10": num(6), "cape": num(12)}, index=idx)
+    # 각주(예: "Nov price is Nov 12th close") → 마지막 월은 월중 값(미완성)
+    notes = " ".join(str(v) for v in raw.iloc[hdr + 1:].astype(str).to_numpy().ravel())
+    out.attrs["partial_last"] = bool(re.search(r"price is .*close", notes, re.I))
     if out.index.duplicated().any():
         raise ValueError("Shiller 날짜 중복 — 날짜 해석 오류 가능")
     full = pd.period_range(out.index.min(), out.index.max(), freq="M")

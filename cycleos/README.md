@@ -52,6 +52,8 @@ python cli.py --market KR --csv data/demo_kr_SYNTHETIC.csv --out report.md   # S
 | 미국 | FRED + Shiller ie_data.xls | CAPE, 후행 일드갭(E(t−3)/P − GS10), Baa 스프레드, SLOOS, 10개월선 괴리, Case-Shiller, C&I 연체율, NFCI, 산업생산, 실업률, FFR | 선행 PER, 마진부채(FINRA), AAII |
 
 - ECOS 키: 환경변수 `ECOS_API_KEY`에 본인 키를 넣으면 1회 1000건씩 받습니다. 키가 없으면 공개 `sample` 키(1회 10건)로 페이지를 나눠 받습니다. 운영 시에는 본인 키를 발급받아 쓰세요. 캐시 파일 이름과 내용에는 키가 들어가지 않습니다.
+- **PBR·PF 연체율 수동 보완:** `data/real/manual_kr_TEMPLATE.csv`를 `manual_kr.csv`로 복사하고, 1차 출처 값을 입력한 뒤 build를 다시 실행하세요. ECOS 값이 있는 칸은 덮어쓰지 않습니다.
+- **ECOS 키를 넣는 위치:** ECOS 키는 HTTP 헤더가 아니라 **URL 경로**에 들어갑니다. 그래서 클라우드 환경의 'Network secrets'(헤더 자동 주입)로는 작동하지 않습니다. 환경 설정의 **환경변수**에 `ECOS_API_KEY`를 추가하세요(새 세션부터 적용).
 - **백테스트:** `python cli.py --market KR --csv data/real/kr_monthly.csv --price data/real/kr_price.csv --backtest-out BT.md`. 결과는 `BACKTEST_REPORT.md`와 앱의 '백테스트' 탭에서 볼 수 있습니다.
 
 ## 8. 한계

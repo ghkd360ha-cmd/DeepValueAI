@@ -168,3 +168,41 @@ def test_real_data_pipeline(m):
     assert res.latest()["market_heat"] is not None
     ev = bt.evaluate(res, bt.load_price(REAL / f"{m.lower()}_price.csv"))
     assert ev["n_months"] > 200 and not ev["full"].empty
+
+
+def test_manual_merge_fills_only_missing(tmp_path):
+    from cycleos.sources.build import merge_manual
+    base = kr_frame(n=40)
+    base["kospi_pbr"] = np.nan
+    base["pf_arrears_pct"] = np.nan
+    base.loc[0, "kospi_pbr"] = 9.99            # ECOS 값이 있는 칸은 보존
+    man = pd.DataFrame({"date": base["date"], "kospi_pbr": 1.0,
+                        "pf_arrears_pct": [2.0 if i % 3 == 2 else np.nan for i in range(40)]})
+    f = tmp_path / "m.csv"; man.to_csv(f, index=False)
+    out, filled = merge_manual(base, f)
+    assert set(filled) == {"kospi_pbr", "pf_arrears_pct"}
+    assert out["kospi_pbr"].iloc[0] == 9.99 and out["kospi_pbr"].iloc[1] == 1.0
+    assert out["pf_arrears_pct"].notna().sum() == 13
+
+
+def test_manual_merge_rejects_bad_file(tmp_path):
+    from cycleos.sources.build import merge_manual
+    f = tmp_path / "m.csv"; f.write_text("date,kospi_pbr\n2020-01,1\n2020-01,2\n")
+    with pytest.raises(ValueError):
+        merge_manual(kr_frame(n=40), f)
+
+
+def test_shiller_partial_last_month_flag():
+    import io as _io
+    rows = [[None] * 7 for _ in range(3)] + [["Date", "P", "D", "E", "CPI", "F", "GS10"]]
+    rows += [[2026.09, 100, 1, 5, 300, 0, 4.0], [2026.1, 101, None, None, 301, 0, 4.1], [2026.11, 99, None, None, 302, 0, 4.2],
+             [None, "Nov price is Nov 12th close", None, None, None, None, None]]
+    df = pd.DataFrame(rows)
+    for c in range(7, 13):
+        df[c] = None
+    df.loc[4:6, 12] = [30, 31, 29]
+    buf = _io.BytesIO()
+    df.to_excel(buf, sheet_name="Data", header=False, index=False)
+    out = shiller.parse(buf.getvalue())
+    assert str(out.index[-1]) == "2026-11" and out.attrs["partial_last"] is True
+    assert str(out.index[1]) == "2026-10"
