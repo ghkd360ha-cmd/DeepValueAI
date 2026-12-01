@@ -149,8 +149,9 @@ def merge_manual(kr: pd.DataFrame, manual_path: Path) -> Tuple[pd.DataFrame, lis
     from ..fred import combine
     base, _ = load_frame(kr, "KR")
     man, rep = load_frame(manual_path, "KR")
+    man = man[(man.index >= base.index.min()) & (man.index <= base.index.max())]   # 기준월(ECOS) 밖 값은 보류
     filled = [c for c in man.columns if c != "date" and man[c].notna().any()]
-    merged = combine(base, man)
+    merged = combine(base, man) if len(man) else base
     out = merged.drop(columns="date")
     out.insert(0, "date", out.index.astype(str))
     return out.reset_index(drop=True), filled

@@ -1,5 +1,5 @@
 {
-  "built_at_utc": "2026-12-01T00:51:27+00:00",
+  "built_at_utc": "2026-12-01T01:58:28+00:00",
   "ecos_key": "user key",
   "KR": {
     "kospi_per": {
@@ -92,6 +92,10 @@
       "first": "2000-01",
       "last": "2026-10",
       "note": ""
+    },
+    "pf_arrears_pct": {
+      "source": "사용자 수동 입력(data/real/manual_kr.csv)",
+      "note": "1차 출처 확인 책임은 입력자"
     }
   },
   "US": {

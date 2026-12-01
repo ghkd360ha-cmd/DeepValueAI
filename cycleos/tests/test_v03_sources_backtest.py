@@ -206,3 +206,13 @@ def test_shiller_partial_last_month_flag():
     out = shiller.parse(buf.getvalue())
     assert str(out.index[-1]) == "2026-11" and out.attrs["partial_last"] is True
     assert str(out.index[1]) == "2026-10"
+
+
+def test_manual_values_beyond_asof_do_not_extend_dataset(tmp_path):
+    from cycleos.sources.build import merge_manual
+    base = kr_frame(n=40)                                  # 2018-01 ~ 2021-04
+    base["kospi_pbr"] = np.nan
+    man = pd.DataFrame({"date": [str(p) for p in pd.period_range("2019-01", "2021-08", freq="M")], "kospi_pbr": 1.1})
+    f = tmp_path / "m.csv"; man.to_csv(f, index=False)
+    out, _ = merge_manual(base, f)
+    assert out["date"].iloc[-1] == "2021-04" and len(out) == 40

@@ -32,8 +32,17 @@ def read_any(path: Path) -> pd.DataFrame:
     raise ValueError("인코딩을 읽을 수 없습니다(UTF-8/CP949).")
 
 
-def krx_pbr_monthly(df: pd.DataFrame) -> pd.Series:
+def krx_pbr_monthly(df: pd.DataFrame, date: str = None) -> pd.Series:
     cols = {c.strip(): c for c in df.columns}
+    if "지수명" in cols and not any(c in cols for c in ("일자", "날짜", "기준일")):
+        # [11003] 전체지수 화면: 하루치 단면 → 날짜를 직접 받아 코스피 한 줄만 사용
+        if not date:
+            raise ValueError("날짜 열이 없는 단일일자 파일입니다. --date YYYY-MM-DD 를 지정하거나 [11004] 개별지수(기간) 화면에서 받으세요.")
+        row = df[df[cols["지수명"]].astype(str).str.strip() == "코스피"]
+        if len(row) != 1:
+            raise ValueError("'코스피' 행을 찾지 못했습니다.")
+        df = pd.DataFrame({"일자": [date], "PBR": [row[cols["PBR"]].iloc[0]]})
+        cols = {"일자": "일자", "PBR": "PBR"}
     dcol = next((cols[c] for c in cols if c in ("일자", "날짜", "기준일", "date")), None)
     pcol = next((cols[c] for c in cols if c.upper() == "PBR"), None)
     if dcol is None or pcol is None:
@@ -71,10 +80,13 @@ def merge(pbr: pd.Series, manual_path: Path = MANUAL) -> pd.DataFrame:
 
 def main(argv=None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
+    date = None
+    if "--date" in argv:
+        i = argv.index("--date"); date = argv[i + 1]; argv = argv[:i] + argv[i + 2:]
     if len(argv) != 1:
         print(__doc__)
         return 2
-    pbr = krx_pbr_monthly(read_any(Path(argv[0])))
+    pbr = krx_pbr_monthly(read_any(Path(argv[0])), date)
     out = merge(pbr)
     MANUAL.parent.mkdir(parents=True, exist_ok=True)
     out.to_csv(MANUAL, index=False)

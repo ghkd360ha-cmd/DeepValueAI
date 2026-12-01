@@ -31,3 +31,11 @@ def test_merge_preserves_pf_and_fills_gaps(tmp_path):
 def test_rejects_bad_files(tmp_path, text):
     with pytest.raises(ValueError):
         k.krx_pbr_monthly(k.read_any(write(tmp_path, text)))
+
+
+def test_cross_section_file_needs_date(tmp_path):
+    f = write(tmp_path, "지수명,종가,PER,PBR\n코스피,5221.17,8.64,1.29\n코스피 200,810,8.07,1.44\n")
+    with pytest.raises(ValueError, match="--date"):
+        k.krx_pbr_monthly(k.read_any(f))
+    s = k.krx_pbr_monthly(k.read_any(f), "2026-11-30")
+    assert s.to_dict() == {pd.Period("2026-11", "M"): 1.29}
