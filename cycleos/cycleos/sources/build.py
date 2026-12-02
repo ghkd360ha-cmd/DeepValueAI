@@ -165,6 +165,25 @@ def merge_manual(kr: pd.DataFrame, manual_path: Path) -> Tuple[pd.DataFrame, lis
     return out.reset_index(drop=True), filled
 
 
+def merge_krx_breadth(kr: pd.DataFrame, collector=None) -> Tuple[pd.DataFrame, Dict]:
+    """KRX Open API(키가 있을 때만) → adv_decl_ratio 열 채우기. 기준월(ECOS) 밖 달은 버린다."""
+    from . import krx_openapi as kx
+    if collector is None:
+        if not kx._key():
+            return kr, {"status": "생략(KRX_API_KEY 없음)"}
+        collector = kx.Collector(max_calls=kx.MAX_CALLS if REFRESH else 0)
+    daily, complete = collector.daily_breadth()
+    m = kx.monthly_breadth(daily)
+    idx = pd.PeriodIndex(kr["date"], freq="M")
+    vals = m["adv_decl_ratio"].reindex(idx)
+    out = kr.copy()
+    cur = pd.to_numeric(out["adv_decl_ratio"], errors="coerce") if "adv_decl_ratio" in out else pd.Series(np.nan, index=out.index)
+    out["adv_decl_ratio"] = cur.where(cur.notna(), vals.to_numpy())
+    info = {"source": "KRX Open API sto/stk_bydd_trd(유가증권 일별매매정보)", "note": "월중 일별 상승/하락 종목 수 비율의 평균, 거래정지 제외",
+            "calls": collector.calls, "months": int(out["adv_decl_ratio"].notna().sum()), "complete": complete}
+    return out, info
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     allprov = {"built_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -191,6 +210,14 @@ def main() -> None:
             print("수동 입력 병합:", filled)
         except ValueError as exc:
             print("수동 입력 파일 무시(검증 실패):", exc)
+    try:
+        kr, kinfo = merge_krx_breadth(kr)
+    except Exception as exc:   # 키 오류·네트워크 실패 시 시장 폭 없이 진행(원인 기록)
+        kinfo = {"status": f"실패: {type(exc).__name__}: {exc}"}
+    if "source" in kinfo:
+        kprov["adv_decl_ratio"] = kinfo
+    print("KRX 시장 폭:", kinfo.get("status") or f"{kinfo['months']}개월(호출 {kinfo['calls']}회" + ("" if kinfo["complete"] else ", 한도로 중단 — 내일 재실행") + ")")
+    allprov["krx_breadth"] = {k: v for k, v in kinfo.items()}
     kr.to_csv(OUT / "kr_monthly.csv", index=False)
     krp.to_csv(OUT / "kr_price.csv", index=False)
     allprov["KR"] = kprov

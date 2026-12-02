@@ -71,3 +71,22 @@ python cli.py --market KR --csv data/demo_kr_SYNTHETIC.csv --out report.md   # S
 
 ## 9. 한계
 한국 데이터 자동 수집(ECOS·KRX·KOFIA)은 아직 없습니다. 백테스트·빈티지 저장도 없고, 가중치·임계값은 최적화하지 않았습니다. 구조 변화(밸류업·산업 구성 변화)는 판별하지 못합니다. 자세한 내용은 `AUDIT_REPORT.md`를 참고하세요.
+
+## 10. KRX Open API 자동 수집(v0.4.1)
+공식 명세(openapi.krx.co.kr, 2026-12-02 확인)를 직접 읽은 결과는 다음과 같습니다.
+- **지수·주식 API 어디에도 PER·PBR 항목이 없습니다.** 따라서 KOSPI PBR 이력은 Open API로 받을 수 없습니다.
+- 제공 기간은 2010-01-04 이후이고, 1회 호출에 하루치를 줍니다. 키 하나당 하루 10,000회까지이고, 키 유효기간은 1년(연장 가능)입니다.
+- 그래서 Open API는 v0.3까지 비어 있던 **시장 폭(상승/하락 종목 비율, `adv_decl_ratio`)**에 씁니다(`cycleos/sources/krx_openapi.py`).
+
+사용 방법:
+1. openapi.krx.co.kr에서 인증키를 발급받고, 'API 이용신청'에서 **유가증권 일별매매정보**를 신청합니다(승인 필요).
+2. `setx KRX_API_KEY "발급키"`(Windows) 또는 `export KRX_API_KEY=...`를 설정합니다. 키는 환경변수에서만 읽고, 파일에는 저장하지 않습니다.
+3. `python -m cycleos.sources.krx_openapi --check`: 키 없이 공식 샘플 URL로 응답 형식을 확인합니다.
+4. `python -m cycleos.sources.build`: 키가 있으면 시장 폭을 자동으로 채웁니다.
+   - 첫 실행은 약 4,300일치를 받으며, 한 번에 9,000회를 넘으면 멈추고 다음 날 이어서 받습니다.
+   - 이후에는 캐시 덕분에 매월 20여 회 호출이면 끝납니다.
+
+**PBR 이력(2004~)**은 정보데이터시스템 [11004] 화면에서 2년 단위로 받은 파일들을 한 번에 합칩니다.
+- 명령: `python tools/krx_to_manual.py --dir 다운로드폴더`
+- 같은 날짜의 값이 충돌하거나 빠진 달이 있으면 오류로 알려 줍니다.
+- 기존 PBR 중 이번 파일이 다루지 않는 달은 보존합니다.

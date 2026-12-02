@@ -39,3 +39,37 @@ def test_cross_section_file_needs_date(tmp_path):
         k.krx_pbr_monthly(k.read_any(f))
     s = k.krx_pbr_monthly(k.read_any(f), "2026-11-30")
     assert s.to_dict() == {pd.Period("2026-11", "M"): 1.29}
+
+
+def _w(tmp_path, name, text):
+    f = tmp_path / name
+    f.write_bytes(text.encode("cp949"))
+    return f
+
+
+def test_combine_two_year_chunks_with_overlap(tmp_path):
+    a = _w(tmp_path, "a.csv", "일자,PBR\n2024/01/31,0.90\n2024/02/29,0.95\n2024/03/29,1.00\n")
+    b = _w(tmp_path, "b.csv", "일자,PBR\n2024/03/29,1.00\n2024/04/30,1.05\n")   # 경계 하루 겹침(값 동일)
+    m, rep = k.combine_files([b, a])
+    assert list(m.index.astype(str)) == ["2024-01", "2024-02", "2024-03", "2024-04"]
+    assert any("겹친 날짜 1일" in r for r in rep)
+
+
+def test_combine_conflict_and_gap_detected(tmp_path):
+    a = _w(tmp_path, "a.csv", "일자,PBR\n2024/01/31,0.90\n")
+    c = _w(tmp_path, "c.csv", "일자,PBR\n2024/01/31,0.99\n")
+    with pytest.raises(ValueError, match="충돌"):
+        k.combine_files([a, c])
+    g = _w(tmp_path, "g.csv", "일자,PBR\n2024/05/31,1.1\n")
+    with pytest.raises(ValueError, match="빠진 달 3개"):
+        k.combine_files([a, g])
+    m, rep = k.combine_files([a, g], allow_gaps=True)
+    assert len(m) == 2 and any("경고" in r for r in rep)
+
+
+def test_merge_keeps_old_pbr_outside_new_range(tmp_path):
+    mpath = tmp_path / "manual_kr.csv"
+    mpath.write_text("date,kospi_pbr,pf_arrears_pct\n2026-11,1.29,\n", encoding="utf-8")
+    pbr = pd.Series([0.9], index=pd.PeriodIndex(["2024-01"], freq="M"))
+    out = k.merge(pbr, mpath).set_index("date")
+    assert float(out.loc["2026-11", "kospi_pbr"]) == 1.29 and float(out.loc["2024-01", "kospi_pbr"]) == 0.9

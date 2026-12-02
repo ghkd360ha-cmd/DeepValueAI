@@ -3,7 +3,12 @@
 KRX 메뉴: 통계 → 지수 → 주가지수 → [11004] PER/PBR/배당수익률(개별지수) → 코스피 → 기간 선택 → 다운로드
 - 일별 파일이면 각 월의 마지막 거래일 값을 사용, 월별 파일이면 그대로 사용.
 - 기존 manual_kr.csv 의 다른 열(pf_arrears_pct 등)은 보존, kospi_pbr 만 갱신.
-사용: python tools/krx_to_manual.py 다운로드파일.csv
+사용: python tools/krx_to_manual.py 다운로드파일.csv [파일2.csv ...]
+      python tools/krx_to_manual.py --dir 다운로드폴더      (폴더 안 csv/xlsx 전부)
+- 여러 파일(예: 2년 단위 13개)을 한 번에 넣으면 날짜순으로 합칩니다.
+  · 같은 날짜가 두 파일에 있고 값이 다르면 오류(어느 파일인지 표시), 값이 같으면 하나만 사용
+  · 전체 기간 안에서 빠진 달이 있으면 오류(구간 하나를 빠뜨린 경우). --allow-gaps 로 무시 가능
+- 기존 manual_kr.csv의 kospi_pbr 중 이번 파일이 다루지 않는 달은 보존합니다.
 """
 from __future__ import annotations
 
@@ -33,6 +38,11 @@ def read_any(path: Path) -> pd.DataFrame:
 
 
 def krx_pbr_monthly(df: pd.DataFrame, date: str = None) -> pd.Series:
+    s = krx_pbr_daily(df, date)
+    return s.groupby(s.index.to_period("M")).last()
+
+
+def krx_pbr_daily(df: pd.DataFrame, date: str = None) -> pd.Series:
     cols = {c.strip(): c for c in df.columns}
     if "지수명" in cols and not any(c in cols for c in ("일자", "날짜", "기준일")):
         # [11003] 전체지수 화면: 하루치 단면 → 날짜를 직접 받아 코스피 한 줄만 사용
@@ -58,7 +68,40 @@ def krx_pbr_monthly(df: pd.DataFrame, date: str = None) -> pd.Series:
         raise ValueError("PBR 값이 없습니다.")
     if ((s <= 0) | (s > 10)).any():
         raise ValueError("PBR 값이 (0, 10] 범위를 벗어납니다 — 다른 열을 읽었는지 확인하세요.")
-    return s.groupby(s.index.to_period("M")).last()
+    if s.index.duplicated().any():
+        raise ValueError(f"한 파일 안에 같은 날짜가 두 번 있습니다: {s.index[s.index.duplicated()][:3].tolist()}")
+    return s
+
+
+def combine_files(paths, date: str = None, allow_gaps: bool = False):
+    """여러 KRX 파일 → 월별 PBR. 반환: (월별 Series, 점검 보고 줄 목록)."""
+    parts, report = [], []
+    for p in sorted(paths, key=lambda x: str(x)):
+        d = krx_pbr_daily(read_any(Path(p)), date)
+        report.append(f"{Path(p).name}: {d.index.min().date()} ~ {d.index.max().date()} ({len(d)}일)")
+        parts.append((Path(p).name, d))
+    if not parts:
+        raise ValueError("입력 파일이 없습니다.")
+    seen = {}
+    for name, d in parts:
+        for ts, v in d.items():
+            if ts in seen and abs(seen[ts][1] - v) > 1e-9:
+                raise ValueError(f"{ts.date()} 값 충돌: {seen[ts][0]}={seen[ts][1]} vs {name}={v}")
+            seen.setdefault(ts, (name, v))
+    daily = pd.Series({ts: v for ts, (_, v) in seen.items()}).sort_index()
+    overlap = sum(len(d) for _, d in parts) - len(daily)
+    if overlap:
+        report.append(f"구간 경계에서 겹친 날짜 {overlap}일(값 동일 → 하나만 사용)")
+    monthly = daily.groupby(daily.index.to_period("M")).last()
+    full = pd.period_range(monthly.index.min(), monthly.index.max(), freq="M")
+    missing = full.difference(monthly.index)
+    if len(missing):
+        msg = f"빠진 달 {len(missing)}개: {', '.join(str(m) for m in missing[:12])}" + (" …" if len(missing) > 12 else "")
+        if not allow_gaps:
+            raise ValueError(msg + " — 해당 구간 파일을 추가하거나 --allow-gaps")
+        report.append("경고: " + msg)
+    report.append(f"합계 {len(monthly)}개월 ({monthly.index.min()} ~ {monthly.index.max()}), 빠진 달 {len(missing)}개")
+    return monthly, report
 
 
 def merge(pbr: pd.Series, manual_path: Path = MANUAL) -> pd.DataFrame:
@@ -71,7 +114,8 @@ def merge(pbr: pd.Series, manual_path: Path = MANUAL) -> pd.DataFrame:
     idx = cur.index.union(pbr.index)
     full = pd.period_range(idx.min(), idx.max(), freq="M")
     out = cur.reindex(full)
-    out["kospi_pbr"] = pbr.reindex(full).round(4)
+    old = pd.to_numeric(out["kospi_pbr"], errors="coerce") if "kospi_pbr" in out else pd.Series(float("nan"), index=full)
+    out["kospi_pbr"] = pbr.reindex(full).round(4).combine_first(old)   # 새 파일이 다루지 않는 달은 기존 값 보존
     if "pf_arrears_pct" not in out:
         out["pf_arrears_pct"] = pd.NA
     out.insert(0, "date", full.astype(str))
@@ -83,10 +127,20 @@ def main(argv=None) -> int:
     date = None
     if "--date" in argv:
         i = argv.index("--date"); date = argv[i + 1]; argv = argv[:i] + argv[i + 2:]
-    if len(argv) != 1:
+    allow_gaps = "--allow-gaps" in argv
+    argv = [a for a in argv if a != "--allow-gaps"]
+    if "--dir" in argv:
+        i = argv.index("--dir"); folder = Path(argv[i + 1]); argv = argv[:i] + argv[i + 2:]
+        argv += [str(p) for p in sorted(folder.iterdir()) if p.suffix.lower() in (".csv", ".xlsx", ".xls")]
+    if not argv:
         print(__doc__)
         return 2
-    pbr = krx_pbr_monthly(read_any(Path(argv[0])), date)
+    try:
+        pbr, report = combine_files(argv, date, allow_gaps)
+    except ValueError as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+    print("\n".join(report))
     out = merge(pbr)
     MANUAL.parent.mkdir(parents=True, exist_ok=True)
     out.to_csv(MANUAL, index=False)
