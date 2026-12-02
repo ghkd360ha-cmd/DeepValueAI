@@ -97,6 +97,10 @@
     "pf_arrears_pct": {
       "source": "사용자 수동 입력(data/real/manual_kr.csv)",
       "note": "1차 출처 확인 책임은 입력자"
+    },
+    "kospi_pbr": {
+      "source": "KRX 정보데이터시스템 [11004] PER/PBR/배당수익률(코스피) 일별 → 월말 값, 사용자 다운로드(2010-01-04~2026-12-01)",
+      "note": "월말 종가·PER을 ECOS와 대조: 202개월 종가 완전 일치, PER 최대 차 0.12"
     }
   },
   "note": "US만 재구축(--us-only). KR 파일은 이전 빌드 그대로.",

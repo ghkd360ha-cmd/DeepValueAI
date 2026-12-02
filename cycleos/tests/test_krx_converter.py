@@ -79,3 +79,17 @@ def test_excel_merged_file_header_rows_and_serial_dates(tmp_path):
     f = _w(tmp_path, "merged.csv", "일자,종가,PER,PBR,배당수익률\n2024/01/31,2500,12,0.90,2.0\n일자,종가,PER,PBR,배당수익률\n,,,,\n45351,2600,13,0.95,1.9\n")
     m, _ = k.combine_files([f])
     assert m.to_dict() == {pd.Period("2024-01", "M"): 0.90, pd.Period("2024-02", "M"): 0.95}   # 45351 = 2024-02-29
+
+
+def test_unconfirmed_zero_row_is_dropped(tmp_path):
+    f = _w(tmp_path, "z.csv", "일자,종가,PER,PBR\n2020-11-30,2591,20,1.1\n2020-12-30,2873,24,1.2\n2020-12-31,0,0,0\n")
+    m, _ = k.combine_files([f])
+    assert m.to_dict() == {pd.Period("2020-11", "M"): 1.1, pd.Period("2020-12", "M"): 1.2}
+
+
+def test_current_month_is_excluded(tmp_path):
+    today = pd.Timestamp.today()
+    prev = (today.to_period("M") - 1).to_timestamp(how="end").normalize()
+    f = _w(tmp_path, "c.csv", f"일자,PBR\n{prev.date()},1.1\n{today.date()},1.2\n")
+    m, rep = k.combine_files([f])
+    assert list(m.index) == [prev.to_period("M")] and any("진행 중" in r for r in rep)

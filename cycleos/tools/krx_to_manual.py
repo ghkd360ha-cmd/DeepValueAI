@@ -74,6 +74,11 @@ def krx_pbr_daily(df: pd.DataFrame, date: str = None) -> pd.Series:
         raise ValueError(f"날짜 해석 실패: {bad}")
     v = [parse_number(x)[0] for x in df[pcol]]
     s = pd.Series(v, index=d).dropna().sort_index()
+    # KRX는 당일 장중(미확정) 행을 PER·PBR = 0 으로 내려준다 → 미확정 값으로 보고 제외(PBR 0은 실제로 불가능)
+    zero = s[s == 0]
+    if len(zero):
+        print(f"참고: PBR=0 인 미확정 행 {len(zero)}개 제외 ({', '.join(str(x.date()) for x in zero.index[:3])})")
+        s = s[s != 0]
     if s.empty:
         raise ValueError("PBR 값이 없습니다.")
     if ((s <= 0) | (s > 10)).any():
@@ -103,6 +108,10 @@ def combine_files(paths, date: str = None, allow_gaps: bool = False):
     if overlap:
         report.append(f"구간 경계에서 겹친 날짜 {overlap}일(값 동일 → 하나만 사용)")
     monthly = daily.groupby(daily.index.to_period("M")).last()
+    cur = pd.Timestamp.today().to_period("M")
+    if len(monthly) and monthly.index[-1] >= cur:      # 진행 중인 달의 '월말 값'은 아직 없음
+        report.append(f"진행 중인 달 {monthly.index[-1]} 제외(월이 끝난 뒤 다시 실행하면 반영)")
+        monthly = monthly[monthly.index < cur]
     full = pd.period_range(monthly.index.min(), monthly.index.max(), freq="M")
     missing = full.difference(monthly.index)
     if len(missing):
