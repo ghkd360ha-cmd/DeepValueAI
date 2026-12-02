@@ -103,6 +103,14 @@ def series(stat_code: str, cycle: str, start: str, end: str, item1: str, item2: 
     else:
         raise ValueError(cycle)
     s = pd.Series(v, index=idx).dropna()
+    # 한 시점에 값이 여러 개 = 항목2·3(예: 은행전체/일반은행/특수은행)을 지정하지 않은 것.
+    # v0.4.2까지는 마지막 값을 조용히 골라 '특수은행' 연체율이 섞였다(레드팀 지적으로 발견) → 오류로 멈춘다.
+    dup = s.index[s.index.duplicated(keep=False)]
+    if len(dup):
+        g = s[s.index.isin(dup)].groupby(level=0).nunique()
+        if (g > 1).any():
+            subs = sorted({str(r.get("ITEM_NAME2")) for r in rows})
+            raise EcosError(f"{stat_code} {items}: 한 시점에 서로 다른 값이 여러 개입니다(세부 항목 {subs}) — item2를 지정하세요.")
     s = s[~s.index.duplicated(keep="last")].sort_index()
     s.attrs.update(source=f"ECOS {stat_code} {items}", unit=rows[0].get("UNIT_NAME"), name=rows[0].get("ITEM_NAME1"))
     return s

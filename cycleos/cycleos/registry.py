@@ -108,15 +108,16 @@ def _kr() -> List[Indicator]:
         Indicator("kospi_vs_200dma_pct", "KOSPI 200일선 괴리율", "trend", "high", "%",
                   "월말 KOSPI ÷ 200거래일 이동평균 − 1 (ECOS 본인 키: 일별 정확값 / sample 키: 10개월 근사)", "KRX / ECOS 901Y014", sanity=(-80, 200)),
         # --- 부동산 (11장) ---
-        Indicator("realestate_price_yoy_pct", "주택가격 상승률", "real_estate", "high", "%",
-                  "전국(또는 수도권) 주택매매가격지수 전년동월비", "한국부동산원", lag_months=1,
+        Indicator("realestate_price_yoy_pct", "주택가격 상승률(전년동월비)", "real_estate", "high", "%",
+                  "KB 주택매매가격지수(전국 총지수) 전년동월비", "KB국민은행(ECOS 901Y062 P63A)", lag_months=1,
                   sanity=(-50, 100)),
         # --- 신용 스트레스 (9장, 10장 부실채권) ---
         Indicator("pf_arrears_pct", "부동산 PF 연체율", "credit_stress", "high", "%",
                   "금융권 부동산 PF 대출 연체율(분모·범위 변경 이력 기록 필요)", "금융위·금감원 / 한국은행",
                   freq="Q", lag_months=4, sanity=(0, 100)),  # 26.6말 수치 26.10.14 보도(1차 출처)
-        Indicator("corp_loan_delinq_pct", "기업대출 연체율", "credit_stress", "high", "%",
-                  "국내은행 원화 기업대출 연체율(월말)", "금융감독원", lag_months=2, sanity=(0, 50),
+        Indicator("corp_loan_delinq_pct", "은행 기업대출 연체율(1일 이상)", "credit_stress", "high", "%",
+                  "은행전체 기업대출 연체율, 한국은행 기준(1일 이상 연체, 소수 1자리). 금감원 발표치(1개월 이상)와 정의가 다름",
+                  "한국은행 ECOS 901Y054 MO3AA/AB", lag_months=2, sanity=(0, 50),
                   note="선택 열"),
         Indicator("bill_default_rate_pct", "어음부도율(금액)", "credit_stress", "high", "%",
                   "어음부도율(금액기준, 전자결제분 제외). 2022년 이후 어음 사용 감소로 정보력 약화", "ECOS 801Y002",
@@ -126,7 +127,7 @@ def _kr() -> List[Indicator]:
                   source_column="aa_spread_bp", derive=("diff", 6)),
         # --- 경기·이익 모멘텀 (4장 경제, 6장 이익) ---
         Indicator("export_growth_yoy_pct", "수출 증가율", "momentum", "high", "%",
-                  "통관 수출 전년동월비(조업일 미조정)", "관세청·산업통상자원부", lag_months=1,
+                  "수출금액(천달러) 전년동월비(조업일 미조정, 한국은행 수출입총괄 — 산업부 잠정 발표와 소폭 다를 수 있음)", "ECOS 901Y118 T002", lag_months=1,
                   sanity=(-80, 200)),
         Indicator("eps_revision_3m_pct", "12M 선행 EPS 3개월 수정률", "momentum", "high", "%",
                   "KOSPI 12개월 선행 EPS 컨센서스의 3개월 변화율", "FnGuide 등(라이선스)",

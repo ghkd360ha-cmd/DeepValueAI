@@ -126,13 +126,25 @@ class MarketResult:
         out["last_heat_month"] = str(heat_valid.index[-1]) if len(heat_valid) else None
         return out
 
+    def effective_weights(self, i: int = -1) -> Dict[str, float]:
+        """과열 지수에 실제로 들어간 축별 비중(%) = 설정 가중치 × 축 커버리지, 산출된 축끼리 재정규화."""
+        raw = {}
+        for p, w in self.weights.items():
+            v = self.pillars[p].iloc[i] if p in self.pillars else np.nan
+            if w > 0 and pd.notna(v):
+                raw[p] = w * self.pillar_cov[p].iloc[i] / 100.0
+        tot = sum(raw.values())
+        return {p: (raw[p] / tot * 100 if p in raw and tot > 0 else 0.0) for p in self.weights}
+
     def pillar_latest(self) -> pd.DataFrame:
         rows = []
+        eff = self.effective_weights()
         for p in self.pillars.columns:
             rows.append({"축": PILLAR_LABELS[p], "key": p,
                          "점수": _f(self.pillars[p].iloc[-1]),
                          "커버리지(%)": _f(self.pillar_cov[p].iloc[-1]),
                          "과열 가중치(%)": round(self.weights.get(p, 0) * 100, 1) if p in HEAT_PILLARS else None,
+                         "실효 가중치(%)": round(eff.get(p, 0), 1) if p in HEAT_PILLARS else None,
                          "근거 장": ", ".join(f"{c}장" for c in PILLAR_CHAPTERS[p])})
         return pd.DataFrame(rows)
 
@@ -155,7 +167,11 @@ class MarketResult:
                 "축": PILLAR_LABELS[ind.pillar], "지표": ind.label, "key": ind.key,
                 "값": _f(val), "단위": ind.unit, "관측월": self.obs_month[ind.key].iloc[i],
                 "발표시차(월)": ind.lag_months if self.params.get("apply_lag") else 0,
-                "백분위": _f(pct), "표본수": n,
+                # '점수'는 방향을 반영한 값(낮을수록↑ 지표는 뒤집음) — 축 점수에 들어가는 값.
+                # '원값 백분위'는 값 자체의 순위(높은 값 = 높은 백분위). 레드팀 지적으로 분리(v0.4.3).
+                "점수(방향 반영)": _f(pct),
+                "원값 백분위": (None if _f(pct) is None else (_f(pct) if ind.direction == "high" else 100 - _f(pct))),
+                "표본수": n,
                 "방향": {"high": "높을수록 ↑", "low": "낮을수록 ↑", "none": "-"}[ind.direction],
                 "상태": status, "정의": ind.definition, "출처": ind.source,
             })
@@ -304,11 +320,29 @@ def assess_quality(result: MarketResult, report=None, today: Optional[pd.Timesta
     if depth < 0.75:
         reasons.append(f"비교 이력이 짧음(사용 지표 표본 중앙값 {int(depth * window)}개월 / 창 {window}개월) → 백분위가 불안정")
     today = pd.Timestamp.today() if today is None else pd.Timestamp(today)
-    stale = (today.to_period("M") - result.latest_month).n
-    s_fresh = 10 if stale <= 1 else 6 if stale <= 3 else 2 if stale <= 6 else 0
-    if stale > 1:
-        reasons.append(f"최신 데이터가 {stale}개월 전({result.latest_month})")
+    stale_n = (today.to_period("M") - result.latest_month).n
+    s_fresh = 10 if stale_n <= 1 else 6 if stale_n <= 3 else 2 if stale_n <= 6 else 0
+    if stale_n > 1:
+        reasons.append(f"기준월 {result.latest_month}이 오늘({today.date()}) 기준 {stale_n}개월 전 — 그 사이 공개된 값은 반영되지 않음")
     s_issue = 10
+    # 지표별 최신성(레드팀 지적): 발표 시차를 감안해도 기준월에 있어야 할 값이 없으면 '갱신 지연'으로 감점.
+    stale = []
+    last = result.latest_month
+    for ind in result.specs:
+        if not ind.scored or ind.raw_column not in result.frame or result.frame[ind.raw_column].notna().sum() == 0:
+            continue
+        expected = last - ind.lag_months - (2 if ind.freq == "Q" else 0)
+        o = result.obs_month[ind.key].iloc[-1]
+        o = None if o is None or (isinstance(o, float) and np.isnan(o)) else o
+        if o is None or pd.Period(o, freq="M") < expected:
+            stale.append(f"{ind.label}(마지막 {o or '없음'}, 기대 {expected} 이후)")
+    missing = [ind.label for ind in result.specs if ind.scored and
+               (ind.raw_column not in result.frame or result.frame[ind.raw_column].notna().sum() == 0)]
+    if missing:   # 점수에는 커버리지로 이미 반영됨 — 여기서는 무엇이 빠졌는지 명시만
+        reasons.append(f"미보유 지표 {len(missing)}개(커버리지로 반영): " + ", ".join(missing))
+    if stale:
+        s_issue -= min(6, 2 * len(stale))
+        reasons.append("갱신 지연 지표 " + str(len(stale)) + "개: " + "; ".join(stale))
     if report is not None:
         recent_gaps = [g for g in report.gap_months if pd.Period(g, freq="M") > result.latest_month - window]
         if report.n_cell_issues:

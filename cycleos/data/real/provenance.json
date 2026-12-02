@@ -60,11 +60,11 @@
       "note": ""
     },
     "corp_loan_delinq_pct": {
-      "source": "ECOS 901Y054 MO3AA",
+      "source": "ECOS 901Y054 MO3AA/AB",
       "unit": "%",
       "first": "2005-05",
-      "last": "2026-08",
-      "note": ""
+      "last": "2026-09",
+      "note": "한국은행 기준 1일 이상 연체, 은행전체. 금감원 발표(1개월 이상)와 정의가 달라 값이 다름"
     },
     "bill_default_rate_pct": {
       "source": "ECOS 801Y002 1090000",
@@ -77,7 +77,7 @@
       "source": "ECOS 901Y118 T002 전년동월비",
       "unit": "%",
       "first": "2001-01",
-      "last": "2026-09",
+      "last": "2026-10",
       "note": ""
     },
     "cli_cycle_idx": {
@@ -158,5 +158,9 @@
       "note": "월평균 가격 ÷ 10개월 평균 − 1 (200일선 근사)"
     }
   },
-  "cache_fallbacks": []
+  "cache_fallbacks": [],
+  "KR_refresh_2026_12_02": {
+    "how": "ECOS 공개 sample 키로 월별 계열 재수집(2026-12-02). 200일선 괴리율은 이전 본인 키 빌드의 일별 정확값 유지",
+    "changes": "연체율: 특수은행→은행전체(901Y054 MO3AA/AB) 정정, 2026-09 추가. 수출: 최근 9개월 ECOS 수정치 반영, 2026-10 추가. 나머지 계열은 이전 빌드와 완전 일치"
+  }
 }

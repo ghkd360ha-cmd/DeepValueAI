@@ -201,6 +201,10 @@ with T["diag"]:
         c[4].metric("데이터 신뢰도", f"{q.grade} ({q.score:.0f})")
         st.markdown(f"#### 국면: {reg.label}  ·  연속 {persistence(hist)}개월")
         st.markdown(f"**기본 자세: {reg.stance}** — {reg.caution}")
+        from cycleos.regime import stress_composition
+        _sc = stress_composition(res)
+        if _sc:
+            st.warning("신용 스트레스 구성: " + _sc)
         st.caption("무효화 조건: " + reg.invalidation + " · 근거 장: " + ", ".join(f"{x}장" for x in reg.chapters))
         for wmsg in cycle_warnings(lt["market_heat"], lt["credit_stress"], lt["momentum"], lo, hi):
             st.warning(wmsg)
@@ -213,6 +217,12 @@ with T["diag"]:
                 st.caption(f"R-zone(신용+가격 동반 과열): 해당 없음 · 최근 36개월 중 {rl['months_in_rzone_last36']}개월 · 방식: "
                            + ("Greenwood 외(2022) 논문 임계값" if rz.method == "paper" else "자기 과거 분포 변형"))
         st.caption(_md("인과 사슬: " + summarize(chain_links(res, rz))))
+        if m == "KR" and sources[m][0] == REAL_LABEL:
+            from cycleos.flash import flash_kr
+            fdf = flash_kr(res)
+            if not fdf.empty:
+                st.info("기준월 이후 속보(KRX 일별, 채점 제외) — 핵심 월간표가 나오기 전 가격 지표만 먼저 표시합니다.")
+                st.dataframe(fdf, hide_index=True)
         if not q.usable:
             st.error("데이터 신뢰도 C/D — 포지션 조정 근거로 사용하지 마세요. 사유: " + "; ".join(q.reasons))
         elif q.reasons:
@@ -236,10 +246,11 @@ with T["diag"]:
         counters = counter_evidence(ev.to_dict("records"), lt["market_heat"], lo, hi)
         st.markdown("**반대 증거(스틸맨)** — 판정과 반대 방향을 가리키는 지표")
         if counters:
-            st.markdown("\n".join(f"- {n}: 백분위 {p:.0f} · {why}" for n, p, why in counters))
+            st.markdown("\n".join(f"- {n}: 점수 {p:.0f} · {why}" for n, p, why in counters))
         else:
             st.caption("강한 반대 신호 없음. 지표 간 합의가 정답을 보장하지는 않습니다(같은 요인에 함께 반응할 수 있음).")
-        with st.expander("지표별 근거(값·관측월·백분위·표본수)", expanded=False):
+        with st.expander("지표별 근거(값·관측월·원값 백분위·방향 반영 점수·표본수)", expanded=False):
+            st.caption("원값 백분위 = 값 자체의 순위. 점수(방향 반영) = '낮을수록↑' 지표는 뒤집은 값으로, 축 점수에 들어갑니다.")
             st.dataframe(ev.drop(columns=["key"]), hide_index=True)
         trend = res.scores[["market_heat", "credit_stress", "momentum"]].tail(180).copy()
         trend.index = trend.index.to_timestamp(how="end")
@@ -450,6 +461,7 @@ with T["chain"]:
         if rz is None:
             st.info("R-zone은 실데이터(가격 파일 포함)를 선택했을 때만 계산합니다.")
             continue
+        st.caption("판정 근거: " + rz.threshold_text())
         for n in rz.notes:
             st.caption("· " + n)
         rl = rz.latest()

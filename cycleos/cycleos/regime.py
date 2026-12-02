@@ -97,9 +97,9 @@ def counter_evidence(evidence_rows, heat: Optional[float], lo: float = 40.0, hi:
         return []
     out = []
     for r in evidence_rows:
-        if r.get("백분위") is None or r.get("축", "").startswith(("신용 스트레스", "경기·이익", "정책")):
+        p = r.get("점수(방향 반영)", r.get("백분위"))
+        if p is None or r.get("축", "").startswith(("신용 스트레스", "경기·이익", "정책")):
             continue
-        p = r["백분위"]
         if heat >= hi and p <= band:
             out.append((r["지표"], p, "과열 판정과 반대로 차가움"))
         elif heat < lo and p >= 100 - band:
@@ -124,3 +124,28 @@ def cycle_warnings(heat: Optional[float], stress: Optional[float], momentum: Opt
             if abs(v - th) < margin:
                 out.append(f"{name} {v:.1f}이 임계값 {th:.0f}에 근접(±{margin:.0f}) — 1~2점 변화로 국면이 바뀝니다. 국면 이름보다 점수 자체를 보세요.")
     return out
+
+
+MARKET_PRICED_STRESS = ("aa_spread_chg_6m_bp", "baa_spread_chg_6m_bp", "nfci")   # 시장이 실시간으로 매기는 신용 가격
+LAGGING_STRESS = ("corp_loan_delinq_pct", "bill_default_rate_pct", "pf_arrears_pct", "bus_loan_delinq_pct")  # 이미 생긴 부실(후행)
+
+
+def stress_composition(result, hot: float = 65.0, calm: float = 60.0) -> str:
+    """신용 스트레스가 '후행 부실 지표' 때문인지 '시장 신용 가격' 때문인지 구분(레드팀·자체 재검토 지적).
+    9장의 '신용의 창이 닫힘'은 시장 가격(스프레드 급확대)으로 나타난다. 연체율만 높으면 창이 닫혔다고 단정할 수 없다."""
+    s = result.scores["credit_stress"].iloc[-1]
+    if s != s or s < hot:
+        return ""
+    ev = result.evidence().set_index("key")
+    col = "점수(방향 반영)"
+    lag = {k: ev.at[k, col] for k in LAGGING_STRESS if k in ev.index and ev.at[k, col] is not None and ev.at[k, col] == ev.at[k, col]}
+    mkt = {k: ev.at[k, col] for k in MARKET_PRICED_STRESS if k in ev.index and ev.at[k, col] is not None and ev.at[k, col] == ev.at[k, col]}
+    if not lag or not mkt:
+        return ""
+    lag_avg, mkt_avg = sum(lag.values()) / len(lag), sum(mkt.values()) / len(mkt)
+    if lag_avg >= hot and mkt_avg < calm:
+        return (f"후행 부실 지표(연체·부도) 평균 {lag_avg:.0f}점이 끌어올린 값이며, 시장이 매기는 신용 가격(스프레드 변화 등)은 {mkt_avg:.0f}점으로 평온합니다. "
+                "'신용의 창이 닫혔다'(9장)기보다 '부실이 쌓였다'에 가깝습니다. 스프레드가 함께 벌어지는지 확인하세요.")
+    if mkt_avg >= hot:
+        return f"시장 신용 가격(스프레드 변화 등) {mkt_avg:.0f}점 — 신용의 창이 실제로 좁아지는 신호입니다(9장)."
+    return ""

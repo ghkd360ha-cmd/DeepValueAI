@@ -23,6 +23,25 @@ sys.path.insert(0, str(ROOT))
 from cycleos.data_io import parse_month, parse_number  # noqa: E402
 
 MANUAL = ROOT / "data" / "real" / "manual_kr.csv"
+DAILY = ROOT / "data" / "real" / "krx_daily.csv"
+DAILY_PARTS: list = []
+
+
+def save_daily(parts, path: Path = DAILY) -> int:
+    """입력 파일들의 일별 종가·PER·PBR을 기존 krx_daily.csv와 합쳐 저장(같은 날짜는 새 값 우선)."""
+    parts = [p for p in parts if p is not None and len(p)]
+    if not parts:
+        return 0
+    new = pd.concat(parts)
+    new = new[~new.index.duplicated(keep="last")]
+    if path.exists():
+        old = pd.read_csv(path, index_col=0, parse_dates=True)
+        new = pd.concat([old[~old.index.isin(new.index)], new])
+    new = new.sort_index()
+    new.index.name = "date"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new.to_csv(path)
+    return len(new)
 
 
 def read_any(path: Path) -> pd.DataFrame:
@@ -85,6 +104,15 @@ def krx_pbr_daily(df: pd.DataFrame, date: str = None) -> pd.Series:
         raise ValueError("PBR 값이 (0, 10] 범위를 벗어납니다 — 다른 열을 읽었는지 확인하세요.")
     if s.index.duplicated().any():
         raise ValueError(f"한 파일 안에 같은 날짜가 두 번 있습니다: {s.index[s.index.duplicated()][:3].tolist()}")
+    # 종가·PER도 함께 보관 → 기준월 이후 '속보'(200일선·PER)를 계산하는 데 사용(data/real/krx_daily.csv)
+    extra = {"PBR": pd.Series(v, index=d)}
+    for name in ("종가", "PER"):
+        c = next((cols[k] for k in cols if k.upper() == name.upper()), None)
+        if c is not None:
+            extra[name] = pd.Series([parse_number(x)[0] for x in df[c]], index=d)
+    daily = pd.DataFrame(extra).sort_index()
+    daily = daily[daily["PBR"] > 0]
+    s.attrs["daily"] = daily.rename(columns={"종가": "close", "PER": "per", "PBR": "pbr"})
     return s
 
 
@@ -93,6 +121,7 @@ def combine_files(paths, date: str = None, allow_gaps: bool = False):
     parts, report = [], []
     for p in sorted(paths, key=lambda x: str(x)):
         d = krx_pbr_daily(read_any(Path(p)), date)
+        DAILY_PARTS.append(d.attrs.get("daily"))
         report.append(f"{Path(p).name}: {d.index.min().date()} ~ {d.index.max().date()} ({len(d)}일)")
         parts.append((Path(p).name, d))
     if not parts:
@@ -164,6 +193,9 @@ def main(argv=None) -> int:
     MANUAL.parent.mkdir(parents=True, exist_ok=True)
     out.to_csv(MANUAL, index=False)
     print(f"kospi_pbr {len(pbr)}개월({pbr.index.min()}~{pbr.index.max()}) → {MANUAL}")
+    n = save_daily(DAILY_PARTS)
+    if n:
+        print(f"일별 종가·PER·PBR {n}일 → {DAILY} (기준월 이후 속보 계산용)")
     print("다음: python -m cycleos.sources.build")
     return 0
 

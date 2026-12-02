@@ -40,7 +40,7 @@ def _meta(s: pd.Series, note: str = "") -> Dict[str, str]:
 
 
 def build_kr() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
-    E = lambda code, item: ecos.series(code, "M", START, END, item, refresh=REFRESH)
+    E = lambda code, item, item2="": ecos.series(code, "M", START, END, item, item2, refresh=REFRESH)
     per = E("901Y014", "1110000")
     close = E("901Y014", "1070000")
     divy = E("901Y014", "1100000")
@@ -54,7 +54,7 @@ def build_kr() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
     house = E("901Y062", "P63A")
     exports = E("901Y118", "T002")
     cli = E("901Y067", "I16E")
-    delinq = E("901Y054", "MO3AA")
+    delinq = E("901Y054", "MO3AA", "AB")   # 기업대출 × 은행전체(AB). 항목2 미지정 시 특수은행 값이 섞이던 결함 수정(v0.4.3)
     bill = E("801Y002", "1090000")
     base = E("722Y001", "0101000")
 
@@ -90,7 +90,7 @@ def build_kr() -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
         put("kospi_vs_200dma_pct", ma, "월말 종가 ÷ 10개월 이동평균 − 1 (200거래일선 근사, sample 키)")
     hp = yoy(house).dropna(); hp.attrs.update(source="ECOS 901Y062 P63A(KB 총지수) 전년동월비", unit="%")
     put("realestate_price_yoy_pct", hp)
-    put("corp_loan_delinq_pct", delinq)
+    put("corp_loan_delinq_pct", delinq, "한국은행 기준 1일 이상 연체, 은행전체. 금감원 발표(1개월 이상)와 정의가 달라 값이 다름")
     put("bill_default_rate_pct", bill, "어음부도율(금액, 전자결제분 제외). 2022년 이후 어음 사용 감소로 정보력 약화")
     ex = yoy(exports).dropna(); ex.attrs.update(source="ECOS 901Y118 T002 전년동월비", unit="%")
     put("export_growth_yoy_pct", ex)

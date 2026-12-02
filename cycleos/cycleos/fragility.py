@@ -92,7 +92,24 @@ class RZoneResult:
             "current_streak_start": streak_start,
             "bus_credit": _n(row["bus_credit"]), "bus_price": _n(row["bus_price"]),
             "hh_credit": _n(row["hh_credit"]), "hh_price": _n(row["hh_price"]),
+            "bus_credit_thr": _n(row.get("bus_credit_thr")), "bus_price_thr": _n(row.get("bus_price_thr")),
+            "hh_credit_thr": _n(row.get("hh_credit_thr")), "hh_price_thr": _n(row.get("hh_price_thr")),
         }
+
+    def threshold_text(self) -> str:
+        """판정에 쓴 실제 값과 임계값(레드팀 지적: '아님'의 근거가 보이지 않음)."""
+        lt = self.latest()
+        unit = "%p" if self.method == "paper" else "%"
+        f = lambda v, u="%": "—" if v is None else f"{v:+.1f}{u}"
+        t = lambda v, u="%": "—" if v is None else f"{v:.1f}{u}"
+        credit_name = "기업부채/GDP 3년 변화" if self.method == "paper" else "은행대출 3년 로그증가"
+        txt = (f"기업: {credit_name} {f(lt['bus_credit'], unit)} (임계 {t(lt['bus_credit_thr'], unit)} 초과 필요) · "
+               f"주가 3년 {f(lt['bus_price'])} (임계 {t(lt['bus_price_thr'])}) / "
+               f"가계: 신용 {f(lt['hh_credit'], unit)} (임계 {t(lt['hh_credit_thr'], unit)}) · "
+               f"주택 3년 {f(lt['hh_price'])} (임계 {t(lt['hh_price_thr'])})")
+        if self.method != "paper":
+            txt += " — 임계값은 한국 자기 과거 분포(신용 Q80, 가격 Q66.7). 논문 임계값(부채/GDP·실질가격 기준)과 단위가 달라 직접 비교 불가"
+        return txt
 
     def episodes(self) -> pd.DataFrame:
         """연속된 R-zone 구간(시작·끝·개월 수·종류)."""
@@ -163,7 +180,11 @@ def compute_rzone(result: MarketResult, price: Optional[pd.DataFrame]) -> RZoneR
         c_pct, bp_pct, hp_pct = expanding_percentile(credit), expanding_percentile(bus_p), expanding_percentile(hh_p)
         bus_flag = _flag(c_pct >= 80, bp_pct >= 200 / 3, c_pct, bp_pct)
         hh_flag = _flag(c_pct >= 80, hp_pct >= 200 / 3, c_pct, hp_pct)
+        # 화면·보고서에 보여 줄 '그 시점까지의' 임계값(확장 창 분위수). 백분위 판정과 같은 표본을 쓴다.
+        q = lambda x, a: x.expanding(min_periods=OWN_MIN_OBS).quantile(a)
         table = pd.DataFrame({"bus_credit": credit, "bus_price": bus_p, "hh_credit": credit, "hh_price": hh_p,
+                              "bus_credit_thr": q(credit, 0.8), "bus_price_thr": q(bus_p, 2 / 3),
+                              "hh_credit_thr": q(credit, 0.8), "hh_price_thr": q(hh_p, 2 / 3),
                               "bus_credit_pct": c_pct, "bus_price_pct": bp_pct, "hh_credit_pct": c_pct, "hh_price_pct": hp_pct,
                               "bus_rzone": bus_flag, "hh_rzone": hh_flag}, index=idx)
         notes += ["한국: 부채/GDP 대신 은행 총대출 3년 로그증가율(명목), 가격도 명목. 임계값은 자기 과거 분포(확장 창)의 Q80·Q66.7.",
