@@ -65,6 +65,8 @@ class Indicator:
     derive: Optional[Tuple[str, int]] = None  # ("diff", n) n개월 차분 / ("pct", n) n개월 변화율
     sanity: Optional[Tuple[float, float]] = None  # 단위 오류 탐지용 허용 범위(경고)
     note: str = ""
+    # 이 지표의 백분위가 없는 달(이력 부족)에 대신 쓸 지표 key. 수준이 아니라 '각자 자기 이력 안의 순위'를 잇는다.
+    fallback: Optional[str] = None
 
     @property
     def raw_column(self) -> str:
@@ -78,8 +80,11 @@ class Indicator:
 def _kr() -> List[Indicator]:
     return [
         # --- 밸류에이션 (12장 시장 사이클, 7장 심리) ---
-        Indicator("kospi_per", "KOSPI PER(후행)", "valuation", "high", "배", "KOSPI 지수 PER(월말)",
-                  "KRX 정보데이터시스템", sanity=(0, 200)),
+        # v0.5: 밸류에이션 채점은 정상화 PER(CAPE). 미국(Shiller CAPE)과 정의를 맞춤(6장 '이익 정점 착시' 대응).
+        Indicator("kospi_cape", "KOSPI 정상화 PER(CAPE)", "valuation", "high", "배",
+                  "지수 ÷ 10년 평균 실질 이익(이익 = 지수 ÷ 후행 PER, CPI 1개월 시차). Shiller 방식 자체 계산",
+                  "ECOS 901Y014·901Y009 계산", sanity=(2, 200), fallback="kospi_per",
+                  note="CAPE 순위 이력이 부족한 달(2016-10 이전)은 후행 PER 순위로 대체"),
         Indicator("kospi_pbr", "KOSPI PBR", "valuation", "high", "배", "KOSPI 지수 PBR(월말)",
                   "KRX 정보데이터시스템", sanity=(0, 10)),
         Indicator("erp_pct", "주식-채권 일드갭", "valuation", "low", "%p",
@@ -135,6 +140,16 @@ def _kr() -> List[Indicator]:
         Indicator("cli_cycle_idx", "선행지수 순환변동치", "momentum", "high", "지수",
                   "통계청 경기선행지수 순환변동치(100 기준). 과거 값이 개정됨(빈티지 주의)", "ECOS 901Y067",
                   lag_months=1, sanity=(80, 120), note="선택 열"),
+        # --- 맥락(채점 제외) ---
+        Indicator("kospi_per", "KOSPI PER(후행)", "context", "none", "배",
+                  "KOSPI 지수 후행 PER(월말). 이익 정점에서 싸 보이는 경향 → v0.5부터 채점 제외, 정상화 PER과 비교용",
+                  "KRX 정보데이터시스템(ECOS 재배포)", sanity=(0, 200)),
+        Indicator("bus_debt_gdp_pct", "비금융기업 신용/GDP", "context", "none", "%",
+                  "BIS 총신용(대출+채무증권) 비금융기업, % of GDP, 단절 조정. R-zone 판정에 사용",
+                  "BIS(FRED QKRNAM770A)", freq="Q", lag_months=6, sanity=(10, 400), note="선택 열"),
+        Indicator("hh_debt_gdp_pct", "가계 신용/GDP", "context", "none", "%",
+                  "BIS 총신용 가계·비영리, % of GDP, 단절 조정. R-zone 판정에 사용",
+                  "BIS(FRED QKRHAM770A)", freq="Q", lag_months=6, sanity=(5, 300), note="선택 열"),
         # --- 정책 맥락 (5장 정부 개입) ---
         Indicator("policy_rate_pct", "한국은행 기준금리", "context", "none", "%",
                   "월말 기준금리", "한국은행 ECOS", sanity=(-1, 25), note="선택 열"),
@@ -244,6 +259,9 @@ def validate_registry() -> List[str]:
                 if i.raw_column in used:
                     problems.append(f"{market}: 원천 열 {i.raw_column} 이 {used[i.raw_column]}·{i.key}에 중복 채점")
                 used[i.raw_column] = i.key
+        for i in inds:
+            if i.fallback and i.fallback not in keys:
+                problems.append(f"{market}:{i.key} fallback {i.fallback} 이(가) 레지스트리에 없음")
         for p in SCORED_PILLARS:
             if not any(i.pillar == p for i in inds):
                 problems.append(f"{market}: {p} 축에 지표 없음")

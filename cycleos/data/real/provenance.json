@@ -101,6 +101,27 @@
     "kospi_pbr": {
       "source": "KRX 정보데이터시스템 [11004] PER/PBR/배당수익률(코스피) 일별 → 월말 값, 사용자 다운로드(2010-01-04~2026-12-01)",
       "note": "월말 종가·PER을 ECOS와 대조: 202개월 종가 완전 일치, PER 최대 차 0.12"
+    },
+    "kospi_cape": {
+      "source": "ECOS 901Y014 종가÷PER + 901Y009 CPI(1개월 시차)",
+      "unit": "배",
+      "first": "2013-12",
+      "last": "2026-10",
+      "note": "10년 실질 역산이익 평균(Shiller 방식, 자체 계산)"
+    },
+    "bus_debt_gdp_pct": {
+      "source": "BIS 총신용 % of GDP (FRED QKRNAM770A, 분기, 단절 조정)",
+      "unit": "% of GDP",
+      "first": "1962-12",
+      "last": "2026-03",
+      "note": "분기말 월 기록, 공표 약 6개월 후"
+    },
+    "hh_debt_gdp_pct": {
+      "source": "BIS 총신용 % of GDP (FRED QKRHAM770A, 분기, 단절 조정)",
+      "unit": "% of GDP",
+      "first": "1962-12",
+      "last": "2026-03",
+      "note": "분기말 월 기록, 공표 약 6개월 후"
     }
   },
   "note": "US만 재구축(--us-only). KR 파일은 이전 빌드 그대로.",
@@ -162,5 +183,6 @@
   "KR_refresh_2026_12_02": {
     "how": "ECOS 공개 sample 키로 월별 계열 재수집(2026-12-02). 200일선 괴리율은 이전 본인 키 빌드의 일별 정확값 유지",
     "changes": "연체율: 특수은행→은행전체(901Y054 MO3AA/AB) 정정, 2026-09 추가. 수출: 최근 9개월 ECOS 수정치 반영, 2026-10 추가. 나머지 계열은 이전 빌드와 완전 일치"
-  }
+  },
+  "KR_refresh_2026_12_02_v05": "CPI(ECOS sample 키)·BIS 신용/GDP(FRED) 추가, kospi_cape 계산. 기존 열은 변경하지 않음"
 }

@@ -37,7 +37,10 @@ def md_table(df: pd.DataFrame, cols: List[str]) -> str:
 
 
 def build_report(result: MarketResult, quality: Quality, data_report=None, lo: float = 40, hi: float = 65,
-                 qual_temp: Optional[float] = None, synthetic: bool = False, rzone=None) -> str:
+                 qual_temp: Optional[float] = None, synthetic: bool = False, rzone=None,
+                 flash: bool = False) -> str:
+    """flash=True 는 '실데이터(data/real)'로 계산한 보고서에만 쓴다. KRX 일별 속보는 실제 시장 값이므로
+    데모·업로드 데이터 보고서에 붙이면 가상 데이터와 실제 데이터가 섞인다(v0.5에서 발견·수정)."""
     from .causal import chain_links, links_frame, summarize
     from .library import memos_for_chapter
     lt = result.latest()
@@ -77,7 +80,7 @@ def build_report(result: MarketResult, quality: Quality, data_report=None, lo: f
     if sc:
         lines.append(f"- 신용 스트레스 구성: {sc}")
     from .flash import flash_kr, flash_lines
-    fl = flash_lines(flash_kr(result))
+    fl = flash_lines(flash_kr(result)) if (flash and not synthetic) else []
     if fl:
         lines += ["", "### 기준월 이후 속보(KRX 일별, 채점 제외)",
                   "_핵심 월간표(ECOS)가 아직 공개되지 않은 달입니다. 가격 지표만 먼저 보여 주며, 국면·점수에는 넣지 않습니다._"] + fl

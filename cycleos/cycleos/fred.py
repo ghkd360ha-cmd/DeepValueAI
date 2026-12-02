@@ -111,6 +111,26 @@ def debt_to_gdp(fetch: Callable[[str], str] = http_get) -> Tuple[pd.DataFrame, D
     return df.reset_index(drop=True), prov
 
 
+# BIS 총신용(대출+채무증권, % of GDP, 단절 조정) — FRED 재배포. Greenwood 외(2022)가 쓴 IMF GDD·BIS 총신용과 같은 개념.
+BIS_SERIES: Dict[str, Dict[str, str]] = {
+    "KR": {"bus_debt_gdp_pct": "QKRNAM770A", "hh_debt_gdp_pct": "QKRHAM770A"},
+    "US": {"bus_debt_gdp_pct": "QUSNAM770A", "hh_debt_gdp_pct": "QUSHAM770A"},
+}
+
+
+def bis_credit_gdp(country: str, fetch: Callable[[str], str] = http_get) -> Tuple[pd.DataFrame, Dict[str, str]]:
+    """분기 값을 분기말 월에 기록한 DataFrame(date 열 포함)."""
+    out, prov = {}, {}
+    for col, sid in BIS_SERIES[country].items():
+        s = parse_fred_csv(fetch(URL.format(sid=sid)))
+        s.index = s.index.to_period("Q").asfreq("M", how="end")
+        out[col] = s
+        prov[col] = f"BIS 총신용 % of GDP (FRED {sid}, 분기, 단절 조정)"
+    df = pd.DataFrame(out).sort_index()
+    df.insert(0, "date", df.index.astype(str))
+    return df.reset_index(drop=True), prov
+
+
 def combine(primary: pd.DataFrame, secondary: pd.DataFrame) -> pd.DataFrame:
     """load_frame 결과 2개 결합: primary(사용자 CSV) 우선, 비어 있는 칸만 secondary(FRED)로 채움."""
     # 과거 쪽으로는 이력을 늘릴 수 있지만, 기준월은 primary(사용자 데이터)의 마지막 월을 넘지 않는다.

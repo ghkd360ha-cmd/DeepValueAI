@@ -117,8 +117,20 @@ def test_rzone_truncation_invariance():
     assert np.allclose(a.to_numpy(float), b.to_numpy(float), equal_nan=True)
 
 
-def test_kr_rzone_uses_own_history_and_flags_note():
+def test_kr_rzone_paper_method_with_bis_credit():
     f, _ = load_frame(REAL / "kr_monthly.csv", "KR")
+    r = score_market(f, "KR")
+    rz = compute_rzone(r, pd.read_csv(REAL / "kr_price.csv"))
+    assert rz.method == "paper"
+    ep = rz.episodes()
+    starts = set(ep["시작"].str[:4])
+    assert {"2003", "2021"} <= starts            # 카드 대란기·2021 고점(가계·기업)을 잡음(회귀 고정, 현재 빈티지)
+    assert rz.latest()["any"] is False
+
+
+def test_kr_rzone_falls_back_without_debt():
+    f, _ = load_frame(REAL / "kr_monthly.csv", "KR")
+    f = f.drop(columns=["bus_debt_gdp_pct", "hh_debt_gdp_pct"])
     r = score_market(f, "KR")
     rz = compute_rzone(r, pd.read_csv(REAL / "kr_price.csv"))
     assert rz.method == "own_history"

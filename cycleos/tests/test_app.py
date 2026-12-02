@@ -80,3 +80,25 @@ def test_v04_tabs_render_with_real_us():
     md = " ".join(m.value for m in at.markdown)
     assert "확장 쪽 고리" in md and "막스의 판단과 같았습니다" in md
     assert "기대값" in md and "배수 변화 효과" in md
+
+
+def test_v05_summary_tab_and_personal_risk():
+    if not (ROOT / "data" / "real" / "kr_monthly.csv").exists():
+        pytest.skip("실데이터 미구축")
+    at = run(st_testing.AppTest.from_file(APP, default_timeout=180))
+    labels = [m.label for m in at.metric]
+    assert "과열" in labels and "국면 다이얼" in labels               # 한 장 요약 지표
+    text = " ".join(x.value for x in at.markdown) + " ".join(x.value for x in at.warning) + " ".join(x.value for x in at.error) \
+        + " ".join(x.value for x in at.success)
+    assert "종합:" in text and "이익 사이클" in text
+    assert "주식 비중 상한" in text                                   # 나의 위험 감내
+    at.number_input(key="ps_ml").set_value(40.0)
+    run(at)
+    assert any("주식 비중 상한 80%" in x.value for x in at.markdown)   # 40 ÷ 50 × 100
+
+
+def test_demo_summary_has_no_real_flash():
+    at = run(st_testing.AppTest.from_file(APP, default_timeout=120))
+    at.radio(key="src_KR").set_value("데모(합성)")
+    run(at)
+    assert not any("기준월 이후 속보" in x.value for x in at.info)    # 합성 데이터에 실제 KRX 속보가 섞이면 안 됨

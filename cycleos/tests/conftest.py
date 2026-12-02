@@ -2,6 +2,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import hashlib
 
 ROOT = Path(__file__).resolve().parents[1]
 TODAY = pd.Timestamp("2026-11-30")
@@ -30,3 +31,16 @@ def kr_frame(n=72, seed=7, start="2018-01"):
 @pytest.fixture
 def kr_df():
     return kr_frame()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _real_data_untouched():
+    """테스트가 실제 데이터(data/real, data/snapshots)를 바꾸면 실패(v0.5: 월간 갱신 테스트가 krx_daily.csv를 오염시킨 사례)."""
+    targets = sorted(p for d in (ROOT / "data" / "real", ROOT / "data" / "snapshots") if d.exists()
+                     for p in d.rglob("*") if p.is_file())
+    before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in targets}
+    yield
+    changed = [str(p.relative_to(ROOT)) for p, h in before.items() if p.exists() and hashlib.sha256(p.read_bytes()).hexdigest() != h]
+    created = [str(p.relative_to(ROOT)) for d in (ROOT / "data" / "real", ROOT / "data" / "snapshots") if d.exists()
+               for p in d.rglob("*") if p.is_file() and p not in before]
+    assert not changed and not created, f"테스트가 실제 데이터를 바꿨습니다: 변경 {changed}, 생성 {created}"

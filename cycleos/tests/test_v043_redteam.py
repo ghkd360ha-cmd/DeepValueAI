@@ -65,7 +65,10 @@ def test_raw_percentile_and_direction_score_are_consistent():
 def test_rzone_threshold_text_shows_values():
     r, _ = _kr()
     txt = compute_rzone(r, pd.read_csv(REAL / "kr_price.csv")).threshold_text()
-    assert "임계" in txt and "직접 비교 불가" in txt
+    assert "임계 9.0%p" in txt and "임계 26.6%" in txt and "임계 7.6%p" in txt and "임계 12.7%" in txt   # v0.5: 한국도 논문 임계값
+    f, _ = load_frame(REAL / "kr_monthly.csv", "KR")
+    r2 = score_market(f.drop(columns=["bus_debt_gdp_pct", "hh_debt_gdp_pct"]), "KR")
+    assert "직접 비교 불가" in compute_rzone(r2, pd.read_csv(REAL / "kr_price.csv")).threshold_text()
 
 
 def test_staleness_flags_missing_recent_value():

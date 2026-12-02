@@ -4,3 +4,6 @@ data/raw_cache/
 *.pyc
 .venv/
 data/journal.csv
+reports/
+data/inbox/*
+!data/inbox/README.txt

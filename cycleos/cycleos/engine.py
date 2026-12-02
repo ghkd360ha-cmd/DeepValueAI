@@ -110,6 +110,7 @@ class MarketResult:
     scores: pd.DataFrame           # date, market_heat, credit_stress, momentum, coverage...
     weights: Dict[str, float]
     specs: List[Indicator] = field(default_factory=list)
+    fallback_used: Optional[pd.DataFrame] = None   # 지표별로 대체 순위를 쓴 달(True)
 
     @property
     def latest_month(self):
@@ -155,8 +156,12 @@ class MarketResult:
             val = self.features[ind.key].iloc[i]
             pct = self.pct[ind.key].iloc[i] if ind.key in self.pct else np.nan
             n = int(self.nobs[ind.key].iloc[i]) if ind.key in self.nobs else 0
+            fb = (self.fallback_used is not None and ind.key in self.fallback_used
+                  and bool(self.fallback_used[ind.key].iloc[i]))
             if not ind.scored:
                 status = "맥락(채점 제외)" if pd.notna(val) else "미입력"
+            elif fb:
+                status = f"대체 순위 사용({ind.fallback})"
             elif pd.isna(val):
                 status = "결측/미공개"
             elif pd.isna(pct):
@@ -197,7 +202,7 @@ def score_market(frame: pd.DataFrame, market: str, window: int = 120, min_period
     specs = indicators(market)
     feats, obs = build_features(frame, market, apply_lag)
 
-    pct, nobs = {}, {}
+    pct, nobs, used_fb = {}, {}, {}
     for ind in specs:
         if not ind.scored:
             continue
@@ -205,9 +210,20 @@ def score_market(frame: pd.DataFrame, market: str, window: int = 120, min_period
         if ind.direction == "low":
             x = -x
         p, n = rolling_percentile(x, window, min_periods)
-        pct[ind.key], nobs[ind.key] = p, n
+        fb = np.zeros(len(p), dtype=bool)
+        if ind.fallback and ind.fallback in feats:
+            # 이력 부족으로 백분위가 없는 달만 대체 지표의 '자기 이력 안 순위'로 채운다(수준을 이어 붙이지 않음).
+            y = feats[ind.fallback].to_numpy(dtype=float)
+            if ind.direction == "low":
+                y = -y
+            p2, n2 = rolling_percentile(y, window, min_periods)
+            fb = np.isnan(p) & ~np.isnan(p2)
+            p = np.where(fb, p2, p)
+            n = np.where(fb, n2, n)
+        pct[ind.key], nobs[ind.key], used_fb[ind.key] = p, n, fb
     pct = pd.DataFrame(pct, index=frame.index)
     nobs = pd.DataFrame(nobs, index=frame.index)
+    fallback_used = pd.DataFrame(used_fb, index=frame.index)
 
     pillars, cov = {}, {}
     for p in PILLAR_LABELS:
@@ -252,7 +268,8 @@ def score_market(frame: pd.DataFrame, market: str, window: int = 120, min_period
 
     params = dict(window=window, min_periods=min_periods, apply_lag=apply_lag,
                   min_pillar_coverage=min_pillar_coverage, min_heat_coverage=min_heat_coverage)
-    return MarketResult(market, params, frame, feats, obs, pct, nobs, pillars, cov, scores, weights, specs)
+    return MarketResult(market, params, frame, feats, obs, pct, nobs, pillars, cov, scores, weights, specs,
+                        fallback_used)
 
 
 def export_frame(result: MarketResult) -> pd.DataFrame:

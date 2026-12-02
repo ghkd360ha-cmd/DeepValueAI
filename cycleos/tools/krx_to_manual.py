@@ -27,8 +27,10 @@ DAILY = ROOT / "data" / "real" / "krx_daily.csv"
 DAILY_PARTS: list = []
 
 
-def save_daily(parts, path: Path = DAILY) -> int:
-    """입력 파일들의 일별 종가·PER·PBR을 기존 krx_daily.csv와 합쳐 저장(같은 날짜는 새 값 우선)."""
+def save_daily(parts, path: Path = None) -> int:
+    """입력 파일들의 일별 종가·PER·PBR을 기존 krx_daily.csv와 합쳐 저장(같은 날짜는 새 값 우선).
+    path 기본값은 '호출 시점'의 DAILY(정의 시점에 고정하면 테스트에서 경로를 바꿔도 실제 파일에 쓰는 결함 — v0.5에서 발견)."""
+    path = Path(path) if path is not None else DAILY
     parts = [p for p in parts if p is not None and len(p)]
     if not parts:
         return 0
@@ -152,7 +154,8 @@ def combine_files(paths, date: str = None, allow_gaps: bool = False):
     return monthly, report
 
 
-def merge(pbr: pd.Series, manual_path: Path = MANUAL) -> pd.DataFrame:
+def merge(pbr: pd.Series, manual_path: Path = None) -> pd.DataFrame:
+    manual_path = Path(manual_path) if manual_path is not None else MANUAL
     if manual_path.exists():
         cur = pd.read_csv(manual_path, dtype=str)
         cur.index = pd.PeriodIndex([parse_month(x) for x in cur["date"]], freq="M")

@@ -198,3 +198,66 @@ def threshold_grid(result: MarketResult, price: pd.DataFrame, start: str = "2005
                          "개발 MDD 개선(%p)": ds.loc["전략", "MDD(%)"] - ds.loc["100% 보유", "MDD(%)"],
                          "검증 MDD 개선(%p)": ts.loc["전략", "MDD(%)"] - ts.loc["100% 보유", "MDD(%)"]})
     return pd.DataFrame(rows)
+
+
+STANCE_WEIGHT = {"관망·방어": 0.7, "분할·소액(선별)": 0.8, "적극 검토(분할)": 0.9}   # personal.STANCE_BAND 의 중간값(상한 대비)
+
+
+def checklist_outcomes(result: MarketResult, price: pd.DataFrame, rzone=None, lo: float = 40, hi: float = 65,
+                       start: str = "2005-01") -> Dict[str, object]:
+    """사전 점검표(summary.checklists·stance)의 과거 성과 — 결과를 보고 규칙을 바꾸지 않는다(1회 평가)."""
+    from .summary import checklists, stance
+    fo = forward_outcomes(price).reindex(result.scores.index)
+    rows = []
+    for i, m in enumerate(result.scores.index):
+        if m < pd.Period(start, "M") or pd.isna(result.scores["market_heat"].iloc[i]):
+            continue
+        opp, caution = checklists(result, rzone, lo, hi, i)
+        st, _ = stance(opp, caution)
+        rows.append({"month": m, "종합": st, "적극 조건 충족 수": sum(c.ok is True for c in opp),
+                     "방어 조건 켜짐": any(c.ok for c in caution),
+                     "fwd_12m": fo.at[m, "fwd_12m"], "fwd_mdd_12m": fo.at[m, "fwd_mdd_12m"]})
+    d = pd.DataFrame(rows).set_index("month") if rows else pd.DataFrame()
+    out: Dict[str, object] = {"n": len(d)}
+    if d.empty:
+        return out
+
+    def tab(key):
+        g = d.groupby(key)
+        return pd.DataFrame({"개월": g.size(), "12M 평균수익(%)": g["fwd_12m"].mean() * 100,
+                             "12M 손실확률(%)": g["fwd_12m"].apply(lambda s: (s.dropna() < 0).mean() * 100 if len(s.dropna()) else np.nan),
+                             "12M 평균 최대낙폭(%)": g["fwd_mdd_12m"].mean() * 100}).reset_index()
+    out["by_stance"] = tab("종합")
+    out["by_opp"] = tab("적극 조건 충족 수")
+    # 종합 판단 → 비중(상한 대비 중간값) 전략 vs 같은 평균 비중의 고정 배분
+    eq, cash = monthly_returns(price)
+    w = d["종합"].map(STANCE_WEIGHT).reindex(price.index).shift(1)
+    idx = w.dropna().index.intersection(eq.dropna().index)
+    if len(idx) >= 24:
+        w, e, c = w.reindex(idx), eq.reindex(idx), cash.reindex(idx)
+        turn = w.diff().abs().fillna(0)
+        strat = w * e + (1 - w) * c - turn * 20 / 10000
+        avg = float(w.mean())
+        static = avg * e + (1 - avg) * c
+        rows = []
+        for name, r in (("점검표 전략", strat), (f"고정 {avg:.0%}", static)):
+            m = perf(r, c)
+            if m:
+                rows.append({"구분": name, **m, "평균 비중(%)": avg * 100})
+        out["strategy"] = pd.DataFrame(rows)
+    return out
+
+
+def valuation_compare(result: MarketResult, price: pd.DataFrame, since: str = "2016-11") -> pd.DataFrame:
+    """한국: 정상화 PER(CAPE) vs 후행 PER vs PBR — 값 자체와 향후 12개월 수익의 순위상관(같은 기간)."""
+    fo = forward_outcomes(price).reindex(result.scores.index)
+    rows = []
+    for k in ("kospi_cape", "kospi_per", "kospi_pbr", "cape"):
+        if k not in result.features or result.features[k].loc[since:].notna().sum() < 36:
+            continue
+        x = result.features[k].loc[since:]
+        rho, lo_ci, hi_ci, n = block_bootstrap_spearman(x, fo["fwd_12m"].reindex(x.index))
+        label = next((s.label for s in result.specs if s.key == k), k)
+        rows.append({"지표": label, "기간": f"{since}~", "ρ(값↔향후 12M)": rho, "95% CI 하단": lo_ci, "95% CI 상단": hi_ci, "n": n,
+                     "판정": "유의(0 미포함)" if (lo_ci > 0 or hi_ci < 0) else "불확실(0 포함)"})
+    return pd.DataFrame(rows)

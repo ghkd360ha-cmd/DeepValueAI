@@ -76,8 +76,12 @@ def test_composite_matches_independent_recomputation(kr_df):
     t = len(res.scores) - 1
     # 1) 지표 백분위 = 정렬값에 독립 percentile 적용
     for i in specs:
-        x = res.features[i.key].to_numpy(float) * (-1 if i.direction == "low" else 1)
+        sign = -1 if i.direction == "low" else 1
+        x = res.features[i.key].to_numpy(float) * sign
         p, _ = rolling_percentile(x, 48, 12)
+        if i.fallback:   # v0.5: 이력 부족 달은 대체 지표의 자기 이력 순위(수준 아님)
+            p2, _ = rolling_percentile(res.features[i.fallback].to_numpy(float) * sign, 48, 12)
+            p = np.where(np.isnan(p), p2, p)
         np.testing.assert_allclose(res.pct[i.key].to_numpy(), p, equal_nan=True)
     # 2) 축·종합 재계산(순수 파이썬)
     pillars, cov = {}, {}
@@ -152,7 +156,7 @@ def test_rejects_unvalidated_input(kr_df):
 def test_export_and_evidence(kr_df):
     res = score_market(load(kr_df)[0], "KR", window=60, min_periods=24)
     ex = export_frame(res)
-    assert len(ex) == 72 and {"month", "market", "market_heat", "pct_kospi_per", "raw_kospi_per"} <= set(ex.columns)
+    assert len(ex) == 72 and {"month", "market", "market_heat", "pct_kospi_cape", "raw_kospi_per"} <= set(ex.columns)
     ev = res.evidence()
     assert set(ev["key"]) == {i.key for i in indicators("KR")}
     assert (ev.loc[ev["key"] == "lending_attitude_idx", "상태"] == "결측/미공개").all()
@@ -169,9 +173,9 @@ def test_demo_files_score_both_markets():
 
 def test_redundancy_detects_duplicate_signal(kr_df):
     df = kr_df.copy()
-    df["kospi_pbr"] = df["kospi_per"] * 0.1 + 0.001
+    df["kospi_pbr"] = df["margin_debt_mcap_pct"] * 0.1 + 0.001
     red = redundancy(score_market(load(df)[0], "KR", window=60, min_periods=24))
-    assert ((red["지표 A"] == "KOSPI PER(후행)") & (red["지표 B"] == "KOSPI PBR")).any()
+    assert ((red["지표 A"] == "KOSPI PBR") & (red["지표 B"] == "신용융자/시가총액")).any()
 
 
 def test_staleness_lowers_quality(kr_df):

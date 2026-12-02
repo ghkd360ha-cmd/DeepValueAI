@@ -53,7 +53,9 @@ def main(argv=None) -> int:
         rl = rz.latest()
         print(f"R-zone({rz.method}): {'진입' if rl['any'] else '해당 없음' if rl['any'] is not None else '계산 불가'} · 최근 36개월 중 {rl['months_in_rzone_last36']}개월")
     if a.out:
-        Path(a.out).write_text(build_report(res, q, rep, a.lo, a.hi, synthetic=synthetic, rzone=rz), encoding="utf-8")
+        is_real = Path(a.csv).resolve() == (ROOT / "data" / "real" / f"{res.market.lower()}_monthly.csv").resolve()
+        Path(a.out).write_text(build_report(res, q, rep, a.lo, a.hi, synthetic=synthetic, rzone=rz, flash=is_real),
+                               encoding="utf-8")
         print(f"보고서 저장: {a.out}")
     if a.price:
         from cycleos.backtest import evaluate, load_price, threshold_grid

@@ -10,10 +10,10 @@
   - 기업 R-zone 진입 시 1년 내 위기 확률 13%(무조건부 약 4%), 3년 내 45%. 가계 R-zone 3년 내 37%.
 
 이 프로그램의 적용 방식(해석·가정)
-  - 미국(paper 방식): 연준 Z.1 부채/GDP와 Shiller CPI로 실질화한 가격을 써서 논문 임계값을 그대로 적용한다.
-    월간 근사이며, 발표 시차(부채 3개월, 주택 2개월)를 반영한다.
-  - 한국(own_history 방식): 부채/GDP가 없으므로 '은행 총대출 3년 로그증가율'과 '명목' KOSPI·주택가격을 쓰고,
-    임계값은 자기 과거 분포(확장 창, 현재까지만 사용)의 Q80/Q66.7로 대신한다. 논문 정의와 다르므로 확률 수치를 옮겨 쓰면 안 된다.
+  - paper 방식(미국·한국, v0.5부터 한국도): 부채/GDP 3년 변화와 CPI로 실질화한 가격 3년 로그상승률에 논문 임계값을 그대로 적용.
+    미국 부채 = 연준 Z.1(발표 시차 3개월), 한국 부채 = BIS 총신용/GDP(FRED 재배포, 발표 시차 6개월). 월간 근사.
+  - own_history 방식(대체): 부채/GDP나 CPI가 없을 때(예: 사용자 업로드 CSV)만 '은행 총대출 3년 로그증가율'과 명목 가격,
+    자기 과거 분포(확장 창)의 Q80/Q66.7을 쓴다. 논문 정의와 다르므로 확률 수치를 옮겨 쓰면 안 된다.
   - 논문 확률은 국가 패널의 평균이다. 특정 국가의 위기 확률 예측이 아니다. '위기 시점'도 알려주지 않는다(논문도 진입 후 위기가 천천히 온다고 보고).
 """
 from __future__ import annotations
@@ -32,9 +32,9 @@ PAPER = {
     "bus_debt_pp": 8.99, "hh_debt_pp": 7.60, "equity_real_log_pct": 26.56, "house_real_log_pct": 12.67,
     "p_crisis_1y_uncond": 0.04, "p_crisis_1y_bus": 0.13, "p_crisis_3y_bus": 0.45, "p_crisis_3y_hh": 0.37,
 }
-DEBT_LAG = 3          # Z.1 분기 부채: 분기말 후 약 2.5개월 공개
-HOUSE_LAG_US = 2      # Case-Shiller 약 2개월
-OWN_MIN_OBS = 60      # 자기 분포 임계값을 쓰기 위한 최소 표본(월)
+HOUSE_KEY = {"US": "home_price_yoy_pct", "KR": "realestate_price_yoy_pct"}
+CPI_LAG = {"US": 0, "KR": 1}   # 한국 CPI는 다음 달 초 공표 → 1개월 시차. 미국(Shiller CPI)은 v0.4 검증(2001-12~2007-05 재현) 그대로 유지
+OWN_MIN_OBS = 60      # 자기 분포 임계값을 쓰기 위한 최소 표본(월) — 부채/GDP가 없을 때의 대체 방식
 
 
 def expanding_percentile(x: pd.Series, min_obs: int = OWN_MIN_OBS) -> pd.Series:
@@ -146,23 +146,26 @@ def compute_rzone(result: MarketResult, price: Optional[pd.DataFrame]) -> RZoneR
     px = _align_price(price, idx)
     feats = result.features
     notes: List[str] = []
-    if result.market == "US":
+    house_key = HOUSE_KEY.get(result.market)
+    has_debt = all(c in result.frame and result.frame[c].notna().any() for c in ("bus_debt_gdp_pct", "hh_debt_gdp_pct"))
+    has_cpi = "cpi" in px and px["cpi"].notna().any()
+    if has_debt and has_cpi:
         method = "paper"
-        cpi = px["cpi"] if "cpi" in px else pd.Series(np.nan, index=idx)
-        if cpi.isna().all():
-            notes.append("CPI가 없어 실질 가격을 계산할 수 없습니다(us_price.csv의 cpi 열).")
-        lcpi = np.log(cpi)
-        # 부채/GDP: 원천(관측월 기준) → 분기 이월 → 발표 시차. engine.features와 같은 처리.
-        def debt(col):
-            if col not in result.frame:
-                return pd.Series(np.nan, index=idx)
-            return feats[col] - feats[col].shift(36)
-        bus_c, hh_c = debt("bus_debt_gdp_pct"), debt("hh_debt_gdp_pct")
+        lcpi = np.log(px["cpi"])
+        # 부채/GDP: 원천(관측월 기준) → 분기 이월 → 발표 시차(레지스트리 lag). engine.features와 같은 처리.
+        bus_c = feats["bus_debt_gdp_pct"] - feats["bus_debt_gdp_pct"].shift(36)
+        hh_c = feats["hh_debt_gdp_pct"] - feats["hh_debt_gdp_pct"].shift(36)
         eq = px["index_level"] if "index_level" in px else pd.Series(np.nan, index=idx)
-        bus_p = ((np.log(eq) - lcpi) - (np.log(eq) - lcpi).shift(36)) * 100.0
-        house_nom = _log3y_from_yoy(feats["home_price_yoy_pct"]) if "home_price_yoy_pct" in feats else pd.Series(np.nan, index=idx)
-        cpi_l = lcpi.shift(HOUSE_LAG_US)
-        hh_p = house_nom - (cpi_l - cpi_l.shift(36)) * 100.0
+        eq_cpi = lcpi.shift(CPI_LAG.get(result.market, 0))   # 그 달 말에 알 수 있던 CPI로 실질화
+        real_eq = np.log(eq) - eq_cpi
+        bus_p = (real_eq - real_eq.shift(36)) * 100.0
+        if house_key and house_key in feats:
+            h_lag = next((i.lag_months for i in getattr(result, "specs", []) if i.key == house_key), 0)
+            house_nom = _log3y_from_yoy(feats[house_key])
+            cpi_h = lcpi.shift(h_lag)                            # 주택가격과 같은 관측월의 CPI
+            hh_p = house_nom - (cpi_h - cpi_h.shift(36)) * 100.0
+        else:
+            hh_p = pd.Series(np.nan, index=idx)
         bus_c_thr, hh_c_thr = PAPER["bus_debt_pp"], PAPER["hh_debt_pp"]
         bus_flag = _flag(bus_c > bus_c_thr, bus_p > PAPER["equity_real_log_pct"], bus_c, bus_p)
         hh_flag = _flag(hh_c > hh_c_thr, hh_p > PAPER["house_real_log_pct"], hh_c, hh_p)
@@ -170,7 +173,19 @@ def compute_rzone(result: MarketResult, price: Optional[pd.DataFrame]) -> RZoneR
                               "bus_credit_thr": bus_c_thr, "bus_price_thr": PAPER["equity_real_log_pct"],
                               "hh_credit_thr": hh_c_thr, "hh_price_thr": PAPER["house_real_log_pct"],
                               "bus_rzone": bus_flag, "hh_rzone": hh_flag}, index=idx)
-        notes.append("미국: 논문 정의(부채/GDP 3년 변화 × 실질 가격 3년 로그상승률)와 논문 임계값을 그대로 적용. 월간 근사.")
+        src = {"US": "연준 Z.1 부채/GDP", "KR": "BIS 총신용/GDP"}.get(result.market, "부채/GDP")
+        notes.append(f"{src} 3년 변화 × CPI로 실질화한 가격 3년 로그상승률에 논문 임계값을 그대로 적용(월간 근사, 발표 시차 반영).")
+        if result.market == "KR":
+            notes.append("한국 데이터가 2000년부터라 3년 변화는 2003년 이후만 계산됩니다(2002년 카드 대란 직전 구간은 판정 불가).")
+    elif result.market == "US":
+        method = "paper"
+        notes.append("부채/GDP 또는 CPI가 없어 계산할 수 없습니다(us_monthly·us_price 확인).")
+        table = pd.DataFrame({c: np.nan for c in ("bus_credit", "bus_price", "hh_credit", "hh_price",
+                                                   "bus_credit_thr", "bus_price_thr", "hh_credit_thr", "hh_price_thr")},
+                             index=idx)
+        table["bus_rzone"] = np.nan
+        table["hh_rzone"] = np.nan
+        table = table.astype({"bus_rzone": object, "hh_rzone": object})
     else:
         method = "own_history"
         credit = _log3y_from_yoy(feats["credit_growth_yoy_pct"]) if "credit_growth_yoy_pct" in feats else pd.Series(np.nan, index=idx)
