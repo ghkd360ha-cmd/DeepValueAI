@@ -266,3 +266,13 @@ def test_expanding_percentile_matches_bruteforce():
         h = x.iloc[:t + 1].to_numpy()
         exp = 100 * ((h < h[-1]).sum() + 0.5 * (h == h[-1]).sum()) / len(h)
         assert got.iloc[t] == pytest.approx(exp)
+
+
+def test_report_escapes_tilde_in_chain_summary():
+    from cycleos.engine import assess_quality
+    from cycleos.report import build_report
+    f, rep = load_frame(REAL / "kr_monthly.csv", "KR")
+    r = score_market(f, "KR")
+    md = build_report(r, assess_quality(r, rep), rep, rzone=compute_rzone(r, pd.read_csv(REAL / "kr_price.csv")))
+    line = [l for l in md.splitlines() if l.startswith("확장 쪽 고리")][0]
+    assert "①\\~⑥" in line and "⑦\\~⑧" in line

@@ -75,7 +75,7 @@ def build_report(result: MarketResult, quality: Quality, data_report=None, lo: f
     lines += ["", "## 2. 축별 점수", md_table(result.pillar_latest(), ["축", "점수", "커버리지(%)", "과열 가중치(%)", "근거 장"]),
               "## 3. 지표별 근거", md_table(ev, ["축", "지표", "값", "단위", "관측월", "백분위", "표본수", "방향", "상태"]),
               "## 3-1. 인과 사슬(2·12장)", md_table(links_frame(chain_links(result, rzone)), ["고리", "대리지표", "점수", "3개월 변화", "상태"]),
-              summarize(chain_links(result, rzone)), "",
+              summarize(chain_links(result, rzone)).replace("~", "\\~"), "",   # '①~⑥…⑦~⑧' 취소선 방지
               "## 4. 반대 증거(스틸맨)"]
     for w in cycle_warnings(lt["market_heat"], lt["credit_stress"], lt["momentum"], lo, hi):
         lines.append(f"- ⚠️ {w}")
