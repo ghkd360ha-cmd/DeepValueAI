@@ -57,8 +57,18 @@ def krx_pbr_daily(df: pd.DataFrame, date: str = None) -> pd.Series:
     pcol = next((cols[c] for c in cols if c.upper() == "PBR"), None)
     if dcol is None or pcol is None:
         raise ValueError(f"'일자'와 'PBR' 열이 필요합니다. 현재 열: {list(df.columns)}")
-    d = pd.to_datetime(df[dcol].astype(str).str.strip().str.replace(".", "-", regex=False).str.replace("/", "-", regex=False),
-                       errors="coerce")
+    raw = df[dcol].fillna("").astype(str).str.strip()
+    # 엑셀로 여러 파일을 이어 붙이면 구간마다 머리글 행·빈 행이 끼어든다 → 제거
+    keep = (raw != dcol.strip()) & (raw != "") & (raw.str.lower() != "nan")
+    df, raw = df[keep], raw[keep]
+    d = pd.to_datetime(raw.str.replace(".", "-", regex=False).str.replace("/", "-", regex=False), errors="coerce")
+    # 엑셀 날짜 일련번호(예: 45322 = 2024-01-31)
+    serial = d.isna() & raw.str.fullmatch(r"\d{5}(\.0+)?")
+    if serial.any():
+        n = pd.to_numeric(raw[serial]).astype(float)
+        if not n.between(30000, 60000).all():
+            raise ValueError(f"날짜 숫자 범위 이상: {raw[serial].head(3).tolist()}")
+        d[serial] = pd.to_datetime(n, unit="D", origin="1899-12-30")
     if d.isna().any():
         bad = df[dcol][d.isna()].head(3).tolist()
         raise ValueError(f"날짜 해석 실패: {bad}")

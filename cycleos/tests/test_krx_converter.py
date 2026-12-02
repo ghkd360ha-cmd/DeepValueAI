@@ -73,3 +73,9 @@ def test_merge_keeps_old_pbr_outside_new_range(tmp_path):
     pbr = pd.Series([0.9], index=pd.PeriodIndex(["2024-01"], freq="M"))
     out = k.merge(pbr, mpath).set_index("date")
     assert float(out.loc["2026-11", "kospi_pbr"]) == 1.29 and float(out.loc["2024-01", "kospi_pbr"]) == 0.9
+
+
+def test_excel_merged_file_header_rows_and_serial_dates(tmp_path):
+    f = _w(tmp_path, "merged.csv", "일자,종가,PER,PBR,배당수익률\n2024/01/31,2500,12,0.90,2.0\n일자,종가,PER,PBR,배당수익률\n,,,,\n45351,2600,13,0.95,1.9\n")
+    m, _ = k.combine_files([f])
+    assert m.to_dict() == {pd.Period("2024-01", "M"): 0.90, pd.Period("2024-02", "M"): 0.95}   # 45351 = 2024-02-29
